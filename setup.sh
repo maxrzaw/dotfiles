@@ -75,6 +75,9 @@ case "$(uname -s)" in
         ;;
 esac
 
+# Set up Herdr App (personal files only; keep generated files/state local)
+sh "$HOME/dotfiles/herdr-app/install.sh"
+
 # Set up Ghostty
 mkdir -p ~/.config/ghostty
 touch ~/.config/ghostty/config
