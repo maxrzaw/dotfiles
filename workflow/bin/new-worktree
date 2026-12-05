@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve the bare-repo root by walking up from the current directory looking
+# for the `.bare` + `.git` pair that marks a bare-repo worktree layout. This is
+# what makes the script global: it works from the repo root or from inside any
+# worktree, instead of requiring the script to live in the repo root.
+find_repo_root() {
+    local dir="$PWD"
+    while [[ "$dir" != "/" ]]; do
+        if [[ -d "$dir/.bare" ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+
+if ! REPO_ROOT="$(find_repo_root)"; then
+    echo "Error: not inside a bare-repo worktree layout (no .bare found in any parent)." >&2
+    echo "Run this from the repo root or from inside one of its worktrees." >&2
+    exit 1
+fi
+
+# `git clone --bare` points the bare repo's HEAD at the remote's default branch.
+FALLBACK_BASE="$(git -C "$REPO_ROOT/.bare" symbolic-ref --short HEAD 2>/dev/null || echo develop)"
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+# A bare repo root reports HEAD as the bare repo's default; only trust the
+# current branch when we're actually inside a worktree.
+if [[ "$PWD" == "$REPO_ROOT" || -z "$CURRENT_BRANCH" || "$CURRENT_BRANCH" == "HEAD" ]]; then
+    DEFAULT_BASE="$FALLBACK_BASE"
+else
+    DEFAULT_BASE="$CURRENT_BRANCH"
+fi
+
+# Files/directories in REPO_ROOT to symlink into each new worktree
+SYMLINK_ITEMS=(
+    .nvim.lua
+    .claude/settings.local.json
+)
+
+usage() {
+    echo "Usage: $(basename "$0") <branch-name> [base-branch]"
+    echo ""
+    echo "Creates a git worktree and symlinks shared files."
+    echo "Works from the repo root or from inside any worktree."
+    echo ""
+    echo "An existing local branch is checked out; one that exists only on origin"
+    echo "is checked out tracking it. Otherwise the branch is created off the base."
+    echo ""
+    echo "Arguments:"
+    echo "  branch-name   Branch to check out, or create if it does not exist"
+    echo "  base-branch   Branch to base off of (default: $DEFAULT_BASE)"
+    echo ""
+    echo "Options:"
+    echo "  --no-install    Skip the dependency install/restore step"
+    echo "  --herdr[=NAME]  Open a herdr workspace via herdr-task (default name:"
+    echo "                  worktree dir name; quote a NAME that has spaces)"
+    echo ""
+    echo "Repo root:     $REPO_ROOT"
+    echo "The worktree will be created at: $REPO_ROOT/<branch-name>"
+    echo ""
+    echo "Symlinked into worktree:"
+    for item in "${SYMLINK_ITEMS[@]}"; do
+        echo "  $item"
+    done
+    exit 1
+}
+
+BRANCH_NAME=""
+BASE_BRANCH=""
+NO_INSTALL=false
+HERDR=false
+HERDR_LABEL=""
+
+for arg in "$@"; do
+    case "$arg" in
+        --no-install) NO_INSTALL=true ;;
+        --herdr) HERDR=true ;;
+        --herdr=*)
+            HERDR=true
+            HERDR_LABEL="${arg#--herdr=}"
+            [[ -n "$HERDR_LABEL" ]] || { echo "Error: --herdr= needs a name" >&2; usage; }
+            ;;
+        -h|--help) usage ;;
+        -*) echo "Unknown option: $arg" >&2; usage ;;
+        *)
+            if [[ -z "$BRANCH_NAME" ]]; then
+                BRANCH_NAME="$arg"
+            elif [[ -z "$BASE_BRANCH" ]]; then
+                BASE_BRANCH="$arg"
+            else
+                echo "Unexpected argument: $arg" >&2
+                usage
+            fi
+            ;;
+    esac
+done
+
+[[ -n "$BRANCH_NAME" ]] || usage
+BASE_BRANCH="${BASE_BRANCH:-$DEFAULT_BASE}"
+
+DIR_NAME="${BRANCH_NAME##*/}"
+HERDR_LABEL="${HERDR_LABEL:-$DIR_NAME}"
+WORKTREE_PATH="$REPO_ROOT/$DIR_NAME"
+
+if [[ -d "$WORKTREE_PATH" ]]; then
+    echo "Error: Directory already exists: $WORKTREE_PATH"
+    exit 1
+fi
+
+echo "Repo root: $REPO_ROOT"
+echo "Fetching latest from origin..."
+git -C "$REPO_ROOT" fetch origin "$BASE_BRANCH"
+
+# The branch may already exist on origin from another machine or a colleague's
+# push, in which case resuming it is almost always what's wanted -- branching
+# off the base instead would silently orphan that work. Fetch it by name so the
+# remote-tracking ref is current even if it predates this repo's last fetch.
+git -C "$REPO_ROOT" fetch origin "refs/heads/$BRANCH_NAME:refs/remotes/origin/$BRANCH_NAME" 2>/dev/null || true
+
+echo "Creating worktree at: $WORKTREE_PATH"
+if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
+    echo "  Checking out existing local branch: $BRANCH_NAME"
+    git -C "$REPO_ROOT" worktree add "$WORKTREE_PATH" "$BRANCH_NAME"
+elif git -C "$REPO_ROOT" show-ref --verify --quiet "refs/remotes/origin/$BRANCH_NAME"; then
+    echo "  Tracking existing remote branch: origin/$BRANCH_NAME"
+    git -C "$REPO_ROOT" worktree add --track -b "$BRANCH_NAME" "$WORKTREE_PATH" "origin/$BRANCH_NAME"
+else
+    echo "  New branch: $BRANCH_NAME"
+    echo "  Based on: origin/$BASE_BRANCH"
+    git -C "$REPO_ROOT" worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "origin/$BASE_BRANCH"
+    git -C "$WORKTREE_PATH" branch --unset-upstream
+fi
+
+echo "Creating symlinks..."
+for item in "${SYMLINK_ITEMS[@]}"; do
+    source_path="$REPO_ROOT/$item"
+    target_path="$WORKTREE_PATH/$item"
+
+    if [[ ! -e "$source_path" ]]; then
+        echo "  Skipping $item (not found in repo root)"
+        continue
+    fi
+
+    if [[ -e "$target_path" ]]; then
+        echo "  Skipping $item (already exists in worktree)"
+        continue
+    fi
+
+    mkdir -p "$(dirname "$target_path")"
+    # Compute relative path from target's parent dir back to source
+    target_dir="$(dirname "$target_path")"
+    rel_path="$(realpath --relative-to="$target_dir" "$source_path")"
+    ln -s "$rel_path" "$target_path"
+    echo "  Linked $item"
+done
+
+# Restore a .NET solution. Only the solution/project files at or near the worktree
+# root are considered — nested clients (e.g. an Angular app inside a service repo)
+# are deliberately left alone, since restoring those is not part of getting a
+# worktree ready to build.
+restore_dotnet() {
+    local wt="$1"
+
+    local sln
+    sln="$(find "$wt" -maxdepth 2 \( -name '*.sln' -o -name '*.slnx' \) -print -quit 2>/dev/null)"
+    [[ -n "$sln" ]] || return 1
+
+    echo "Restoring .NET solution: ${sln#$wt/}"
+    if ! command -v dotnet >/dev/null 2>&1; then
+        echo "  Warning: dotnet not on PATH; skipping restore." >&2
+        echo "  Restore manually in: $wt" >&2
+        return 0
+    fi
+    dotnet restore "$sln"
+}
+
+# Pick the install command from the repo's own packageManager pin so this works
+# across repos without assuming a globally installed package manager. corepack
+# ships with Node and shims the pinned version.
+#
+# Only a package.json at the worktree ROOT counts. Nested ones belong to
+# subprojects that are not necessarily part of a fresh worktree's setup.
+install_node() {
+    local wt="$1"
+    [[ -f "$wt/package.json" ]] || return 1
+
+    local pm
+    pm="$(node -e 'try{const p=require(process.argv[1]+"/package.json").packageManager;process.stdout.write(p?p.split("@")[0]:"")}catch(e){}' "$wt" 2>/dev/null || true)"
+
+    if [[ -z "$pm" ]]; then
+        if   [[ -f "$wt/pnpm-lock.yaml"    ]]; then pm=pnpm
+        elif [[ -f "$wt/yarn.lock"         ]]; then pm=yarn
+        else                                        pm=npm
+        fi
+    fi
+
+    echo "Installing dependencies with $pm..."
+    if command -v "$pm" >/dev/null 2>&1; then
+        ( cd "$wt" && "$pm" install )
+    elif command -v corepack >/dev/null 2>&1 && [[ "$pm" != "npm" ]]; then
+        echo "  ($pm not on PATH — using corepack shim)"
+        ( cd "$wt" && corepack "$pm" install )
+    else
+        echo "  Warning: could not find '$pm' or a corepack shim; skipping install." >&2
+        echo "  Install dependencies manually in: $wt" >&2
+        return 0
+    fi
+}
+
+install_deps() {
+    local wt="$1" did=0
+
+    restore_dotnet "$wt" && did=1
+    install_node   "$wt" && did=1
+
+    (( did )) || echo "No solution or root package.json found — nothing to install."
+}
+
+HERDR_TASK_SOURCE="$HOME/dotfiles/zsh/herdr.zsh"
+
+# herdr-task is a zsh function, so it has to run in zsh with its file sourced.
+open_herdr_workspace() {
+    local label="$1" dir="$2"
+    if [[ ! -f "$HERDR_TASK_SOURCE" ]]; then
+        echo "Warning: $HERDR_TASK_SOURCE not found; skipping herdr workspace." >&2
+        return 0
+    fi
+    # herdr.zsh calls compdef, which only exists after compinit in an
+    # interactive shell; stub it so sourcing stays quiet.
+    zsh -c 'compdef() { :; }; source "$1"; shift; herdr-task "$@"' \
+        _ "$HERDR_TASK_SOURCE" "$label" "$dir" \
+        || echo "Warning: herdr-task failed; the worktree is still ready." >&2
+}
+
+echo ""
+if [[ "$NO_INSTALL" == true ]]; then
+    echo "Skipping dependency install (--no-install)."
+else
+    # NOTE: pnpm's node_modules is a symlink farm into a content-addressed store,
+    # so the old cp -r donor-copy trick produces broken links. pnpm already dedupes
+    # across worktrees via the shared store, making the copy unnecessary. NuGet
+    # likewise resolves through a shared ~/.nuget/packages cache.
+    install_deps "$WORKTREE_PATH"
+fi
+
+if [[ "$HERDR" == true ]]; then
+    echo ""
+    open_herdr_workspace "$HERDR_LABEL" "$WORKTREE_PATH"
+fi
+
+echo ""
+echo "Worktree ready: $WORKTREE_PATH"

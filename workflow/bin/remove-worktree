@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# See new-worktree for why the root is discovered from $PWD rather than $0.
+find_repo_root() {
+    local dir="$PWD"
+    while [[ "$dir" != "/" ]]; do
+        if [[ -d "$dir/.bare" ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+
+if ! REPO_ROOT="$(find_repo_root)"; then
+    echo "Error: not inside a bare-repo worktree layout (no .bare found in any parent)." >&2
+    echo "Run this from the repo root or from inside one of its worktrees." >&2
+    exit 1
+fi
+
+usage() {
+    echo "Usage: $(basename "$0") <branch-name> [--force] [--keep-branch]"
+    echo ""
+    echo "Removes a git worktree and deletes the local branch."
+    echo "Works from the repo root or from inside any worktree."
+    echo ""
+    echo "Arguments:"
+    echo "  branch-name      Name of the worktree/branch to remove"
+    echo "  --force          Force removal even with untracked or modified files"
+    echo "  --keep-branch    Keep the local branch after removing the worktree"
+    echo ""
+    echo "Repo root: $REPO_ROOT"
+    exit 1
+}
+
+if [[ $# -lt 1 ]]; then
+    usage
+fi
+
+DIR_NAME="${1##*/}"
+shift
+DELETE_BRANCH=true
+FORCE=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --keep-branch) DELETE_BRANCH=false ;;
+        --force) FORCE=true ;;
+        *) echo "Unknown argument: $arg"; usage ;;
+    esac
+done
+
+WORKTREE_PATH="$REPO_ROOT/$DIR_NAME"
+
+if ! git -C "$REPO_ROOT" worktree list --porcelain | grep -q "^worktree $WORKTREE_PATH$"; then
+    echo "Error: No worktree found at: $WORKTREE_PATH"
+    echo ""
+    echo "Current worktrees:"
+    git -C "$REPO_ROOT" worktree list
+    exit 1
+fi
+
+# Refuse to pull the rug out from under the caller: git will fail to remove a
+# worktree that is the current directory, and the error is confusing.
+CANONICAL_PWD="$(realpath "$PWD")"
+CANONICAL_WT="$(realpath "$WORKTREE_PATH")"
+if [[ "$CANONICAL_PWD" == "$CANONICAL_WT" || "$CANONICAL_PWD" == "$CANONICAL_WT"/* ]]; then
+    echo "Error: you are inside the worktree you're trying to remove."
+    echo "  cd elsewhere first, e.g.: cd $REPO_ROOT"
+    exit 1
+fi
+
+# Resolve the full branch name from the worktree
+BRANCH_NAME="$(git -C "$WORKTREE_PATH" rev-parse --abbrev-ref HEAD)"
+
+echo "Removing worktree: $WORKTREE_PATH (branch: $BRANCH_NAME)"
+if [[ "$FORCE" == true ]]; then
+    git -C "$REPO_ROOT" worktree remove --force "$WORKTREE_PATH"
+else
+    git -C "$REPO_ROOT" worktree remove "$WORKTREE_PATH"
+fi
+
+if [[ "$DELETE_BRANCH" == true ]]; then
+    echo "Deleting branch: $BRANCH_NAME"
+    git -C "$REPO_ROOT" branch -D "$BRANCH_NAME"
+fi
+
+echo "Pruning stale worktree metadata..."
+git -C "$REPO_ROOT" worktree prune
+
+echo "Done."

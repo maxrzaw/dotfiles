@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Node only strips TypeScript types from files ending in .ts, so the command name needs this shim.
+exec node "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/inventory.ts" "$@"
