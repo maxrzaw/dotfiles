@@ -23,6 +23,7 @@ link_config() {
 link_config themes/catppuccin-mocha.json
 link_config mods/dotfiles-prefix
 link_config mods/dotfiles-files
+link_config mods/dotfiles-preview-bridge
 link_config layouts/dotfiles.json
 link_config AGENTS.local.md
 link_config settings.json

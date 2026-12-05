@@ -1,5 +1,6 @@
 --- Set a bunch of options
 require("mzawisa.set")
+require("mzawisa.herdr").setup()
 
 if not vim.g.vscode and vim.g.use_ui2 ~= false then
     require("vim._core.ui2").enable({})

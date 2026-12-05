@@ -209,6 +209,12 @@
   "type": "row",
   "children": [
     {
+      "id": "preview-bridge",
+      "type": "block",
+      "size": { "px": 0 },
+      "content": { "mod": "dotfiles-preview-bridge" }
+    },
+    {
       "id": "sidebar",
       "type": "column",
       "children": [
@@ -363,7 +369,8 @@
                           "content": {
                             "mod": "dotfiles-files",
                             "props": {
-                              "bare": true
+                              "bare": true,
+                              "preview_requests": true
                             }
                           }
                         },

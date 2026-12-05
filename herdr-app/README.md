@@ -67,8 +67,12 @@ commands, reads no external files, and makes no network requests.
 ```sh
 node ~/dotfiles/herdr-app/test.mjs
 node ~/dotfiles/herdr-app/test-files.mjs
+node ~/dotfiles/herdr-app/test-markdown.mjs
+node ~/dotfiles/herdr-app/test-preview-bridge.mjs
+nvim --headless -u NONE -l nvim/tests/herdr-preview.lua
 herdr-app check ~/.config/herdr-app/mods/dotfiles-prefix
 herdr-app check ~/.config/herdr-app/mods/dotfiles-files
+herdr-app check ~/.config/herdr-app/mods/dotfiles-preview-bridge
 herdr-app status
 ```
 
@@ -92,3 +96,65 @@ the browser keeps its normal colors. No new network calls are added.
 Select it with `herdr-app do layout.switch --name dotfiles`; switch to `main`
 to return to the untouched shipped layout. The cloned layout/mod do not
 automatically receive upstream changes.
+
+## Files: live Markdown preview
+
+Click a `.md`, `.markdown`, or `.mdown` file to open rendered Markdown.
+Use **Preview / Source** to switch to the original read-only text; the back
+arrow returns to the tree. Other files keep their source preview.
+
+Local saves use the existing folder watcher, with a five-second polling
+fallback for missed events. Remote files are reread about every three seconds.
+Preview refresh pauses when the panel is hidden, Changes is selected, or the
+window is not visible; reopening catches up. Unchanged contents do not rebuild
+the source editor. Reads retain the selected file's machine, and stale reads
+cannot replace a newer selection.
+
+Previews remain bounded to 400,000 characters. Missing/binary/unreadable files
+show an error and are retried while open. Raw HTML is shown literally, not
+interpreted. There is no custom image resolver or remote-image transfer/cache;
+images are left to the native Markdown renderer.
+
+An embedding can supply an optional relative `file` prop for its initial
+selection, e.g. `"props": {"bare": true, "file": "README.md"}`.
+
+## Neovim: `:HerdrPreview` (local or remote)
+
+`nvim/lua/mzawisa/herdr.lua` registers `:HerdrPreview` only when
+`HC_TERMINAL_ID` is set. It previews the current file's **saved** contents,
+warns about unsaved changes, and rejects unnamed/special/missing files.
+Markdown renders; other text opens as source. No buffer-following or auto-save.
+Existing Neovim sessions can load it with:
+
+```vim
+:lua require("mzawisa.herdr").setup()
+```
+
+Install the Neovim configuration and `hc` on the machine running Neovim.
+Install the Herdr App mods/layout on the desktop client. Neither `herdr-app`
+nor a separate network service is needed on the remote workstation.
+
+Transport:
+
+1. Neovim uses `hc label $HC_TERMINAL_ID dotfiles.preview=<JSON>` through an
+   argv-based asynchronous process, with a unique ID for each explicit request.
+2. The always-mounted `dotfiles-preview-bridge` subscribes to terminal data in
+   the personal layout. It reveals Files and forwards a one-time local shared
+   request. Machine identity comes from the source pane's space, not the payload.
+3. The Files panel opts in with `"preview_requests": true`, consumes the
+   request, and reads the absolute path on that machine. The selection stays
+   pinned within its space across pane/cwd changes until another file or Back
+   is selected.
+
+This requires the personal `dotfiles` layout, a connected client, and the
+source terminal's space to be active. Requests from other spaces are ignored
+instead of stealing focus. Old labels are baselined on reconnect/mod startup,
+so reopening the app doesn't replay earlier commands. Multiple clients viewing
+the same space can each display the request. The label contains a file path,
+not file contents; the last label remains until overwritten or the terminal
+ends. A successful Neovim notification means **request sent**, not an
+acknowledgment that a desktop is connected.
+
+The bridge and Files handoff were tested against the local live core/window.
+Remote-machine routing is unit-tested with machine-qualified terminal/tab IDs;
+a live remote test still needs a configured remote core.

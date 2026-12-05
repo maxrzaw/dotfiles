@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, layout, checking, shared, setShared } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -57,6 +57,20 @@ const key = () => JSON.stringify(location());
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
+const PREVIEW_LIMIT = 400000;
+const isMarkdown = path => /\.(md|markdown|mdown)$/i.test(path ?? "");
+
+// Hidden mods stay alive. Only reread a preview while its layout block is shown.
+function previewVisible() {
+  if (!window()?.visible) return false;
+  const shown = node => {
+    if (!node || node.hidden) return false;
+    if (node.content?.mod === "dotfiles-files") return true;
+    return (node.children ?? []).some(child =>
+      (node.type !== "stack" || child.id === node.active) && shown(child));
+  };
+  return shown(layout());
+}
 
 // Ask Git about only the visible folder entries, not an entire ignored tree.
 // Git C-quotes unusual paths; decode those rather than splitting file names.
@@ -110,9 +124,14 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
+    this.pinnedSelections = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    if (checking()) return;
     this.refresh(cx);
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
+    cx.timer.every(500, cx => {
+      this.refreshIfDue(cx);
+      this.refreshPreviewIfDue(cx);
+    });
   }
 
   refreshIfDue(cx) {
@@ -138,6 +157,11 @@ export default class Files extends View {
           const paths = await watch.pending;
           if (paths.length && context.watch === watch && this.current(context)) {
             context.dirtyAt = Date.now() + 1;
+            const selected = this.preview?.request?.path ?? (this.file && under(root, this.file));
+            if (selected && paths.some(path => path === selected || path === root || selected.startsWith(path + "/"))) {
+              if (this.preview) this.preview.dirty = true;
+              this.refreshPreviewIfDue(cx);
+            }
             this.refreshIfDue(cx);
           }
         }
@@ -167,14 +191,24 @@ export default class Files extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
-        this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+        this.saved.set(this.context.key, { folders: this.folders, file: this.preview?.request ? null : this.file, source: this.sourceView });
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.beginPreview(null); this.error = null; this.limited = false;
       this.loading = false;
-      if (saved?.file) this.show(saved.file, cx);
+      const pinned = this.pinnedSelections.get(location().space);
+      if (pinned) {
+        this.beginPreview(pinned.path, cx, pinned);
+      } else if (saved?.file) {
+        this.show(saved.file, cx);
+        this.sourceView = saved.source ?? !isMarkdown(saved.file);
+      } else if (props()?.file && !this.initialFileOpened) {
+        // Optional relative initial selection, useful when embedding this mod.
+        this.initialFileOpened = true;
+        this.show(props().file, cx);
+      }
     }
     const context = this.context;
     const now = Date.now();
@@ -258,22 +292,93 @@ export default class Files extends View {
   }
 
   show(path, cx) {
+    this.pinnedSelections?.delete(location().space);
+    this.beginPreview(path, cx);
+  }
+
+  consumePreviewRequest(cx) {
+    if (props()?.preview_requests !== true) return;
+    const space = location().space;
+    const requests = shared("dotfiles.preview.requests") ?? {};
+    const request = requests[space];
+    if (!request) return;
+    const pending = { ...requests };
+    delete pending[space];
+    setShared("dotfiles.preview.requests", pending);
+    this.pinnedSelections.set(space, request);
+    this.beginPreview(request.path, cx, request);
+  }
+
+  beginPreview(path, cx, request = null) {
     this.code?.release(); this.code = null; this.file = path; this.fileError = null;
+    this.sourceView = !isMarkdown(path);
+    this.preview = null;
     if (!path || !cx) return;
-    const context = this.context, root = this.root, on = this.on;
+    this.preview = { path, request, context: this.context, text: null, dirty: true, nextAt: 0, busy: false };
+    this.loadPreview(cx);
+  }
+
+  refreshPreviewIfDue(cx) {
+    const preview = this.preview;
+    if (!preview) return;
+    if (!previewVisible()) { preview.wasVisible = false; return; }
+    if (preview.wasVisible === false) preview.dirty = true;
+    preview.wasVisible = true;
+    if (preview.dirty || Date.now() >= preview.nextAt) this.loadPreview(cx);
+  }
+
+  ensureSource() {
+    if (this.code || this.preview?.text == null) return;
+    const t = theme(), ext = this.file?.split(".").pop().toLowerCase() ?? "txt";
+    this.code = EditorState.new({ language: isMarkdown(this.file) ? "markdown" : LANG[ext] ?? ext, readonly: true,
+      value: this.preview.text,
+      syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+  }
+
+  loadPreview(cx) {
+    const preview = this.preview;
+    if (!preview || preview.busy || !this.current(preview.context)) return;
+    const root = this.root, on = preview.request ? preview.request.on : this.on;
+    preview.busy = true;
+    preview.dirty = false;
+    const current = () => this.preview === preview && this.current(preview.context);
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(under(root, path), { on });
-        if (this.file !== path || !this.current(context)) return;
-        if (text === null) { this.fileError = "This file is no longer available"; return; }
-        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
-        const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
-        this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
-          value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
-      finally { cx.notify(); }
+        const text = await readTextFile(preview.request ? preview.request.path : under(root, preview.path), { on });
+        if (!current()) return;
+        if (text === null || text.includes("\0")) {
+          preview.text = null;
+          this.code?.release(); this.code = null;
+          this.fileError = text === null ? "This file is no longer available" : "Binary file · no text preview";
+          return;
+        }
+        const bounded = text.length > PREVIEW_LIMIT ? text.slice(0, PREVIEW_LIMIT) + "\n… (file truncated)" : text;
+        if (bounded !== preview.text || this.fileError) {
+          this.code?.release(); this.code = null;
+          preview.text = bounded;
+          this.fileError = null;
+          if (this.sourceView) this.ensureSource();
+        }
+      } catch {
+        if (current()) {
+          preview.text = null;
+          this.code?.release(); this.code = null;
+          this.fileError = "Cannot preview this file (too large, unreadable, or disconnected)";
+        }
+      } finally {
+        preview.busy = false;
+        // Watch local saves; polling also catches missed events and atomic saves.
+        preview.nextAt = Date.now() + (on ? 3000 : 5000);
+        if (current()) cx.notify();
+      }
     });
+  }
+
+  close() {
+    this.context?.watch?.pending?.cancel();
+    if (this.context) this.context.watch = null;
+    this.preview = null;
+    this.code?.release();
   }
 
   rows(prefix, depth, out, t) {
@@ -293,8 +398,12 @@ export default class Files extends View {
   }
 
   render(cx) {
-    if (key() !== this.context?.key) this.refresh(cx);
-    else this.refreshIfDue(cx);
+    if (!checking()) {
+      if (key() !== this.context?.key) this.refresh(cx);
+      else this.refreshIfDue(cx);
+      this.consumePreviewRequest(cx);
+      this.refreshPreviewIfDue(cx);
+    }
     const t = theme();
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
@@ -306,11 +415,25 @@ export default class Files extends View {
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? "")))
+      .when(Boolean(this.file) && isMarkdown(this.file), el => el.child(
+        h_flex().flex_none().px(14).py(6).gap(6).border_b(1).border_color(t.border)
+          .children([false, true].map(source => div().id(source ? "files-source" : "files-preview")
+            .px(10).py(4).rounded(5).text_size(12).cursor_pointer()
+            .bg(this.sourceView === source ? t.hover : t.background)
+            .text_color(this.sourceView === source ? t.accent : t.muted)
+            .on_click((_e, cx) => { this.sourceView = source; if (source) this.ensureSource(); cx.notify(); })
+            .child(source ? "Source" : "Preview")))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
-        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+      .when(Boolean(this.file), el => el.child(this.fileError || this.preview?.text == null
+        ? div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")
+        : isMarkdown(this.file) && !this.sourceView
+          ? v_flex().id("files-markdown-scroll").flex_1().min_h(0).overflow_y_scrollbar().p(16)
+            .child(TextView.markdown(`files-markdown-${this.context?.key}-${this.file}`, this.preview.text)
+              .raw_html(false).selectable(true).w_full())
+          : this.code
+            ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
+            : div().p(12).text_color(t.dim).child("Loading source…")));
   }
 }
