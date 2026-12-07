@@ -158,3 +158,13 @@ acknowledgment that a desktop is connected.
 The bridge and Files handoff were tested against the local live core/window.
 Remote-machine routing is unit-tested with machine-qualified terminal/tab IDs;
 a live remote test still needs a configured remote core.
+
+### Windows links without admin
+
+Symlinks need admin unless Developer Mode is on. Mod folders can be linked with a
+junction instead, which needs neither:
+
+```powershell
+New-Item -ItemType Junction -Path "$HOME\.config\herdr-app\mods\dotfiles-task" `
+  -Target "$HOME\dotfiles\herdr-app\mods\dotfiles-task"
+```
