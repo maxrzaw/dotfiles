@@ -30,7 +30,7 @@ Press **Ctrl+A**, release, then:
 | Shift+`x`                     | Close tab                                                         |
 | Shift+`w`, Shift+`t`, Shift+`p` | Rename space / tab / pane (matches the TUI)                         |
 | `h`, `s`                       | Split below / right (horizontal divider / side-by-side)            |
-| Arrow keys                     | Focus pane left / down / up / right                               |
+| Arrow keys                     | Focus pane; repeat arrows within 500 ms without another prefix    |
 | `x`, `z`                       | Close / zoom pane                                                 |
 | `r`                            | Resize mode: h/j/k/l, Shift for larger steps, Enter/Esc to finish |
 | `w`                            | Space picker: j/k or arrows, Enter, or 1–9; Esc cancels           |
@@ -45,6 +45,16 @@ Plain j/k/l remain reserved for tab selection, just as in the TUI; no new
 plain Ctrl+letter or Option+letter shortcuts steal normal typing. Option
 selectors apply only inside the prefix popup. The personal mod runs no shell
 commands, reads no external files, and makes no network requests.
+
+Only arrow navigation repeats. Each arrow restarts a 500 ms window; waiting
+or pressing Esc ends it. Other keys cancel the repeat window and are consumed,
+not replayed into a terminal or interpreted as split/close commands. The initial
+Ctrl+A popup still waits indefinitely. Resize and space-picker modes are unchanged.
+
+`keys.json` has a mod-specific Ctrl+A binding delivered via `nextCommand()`,
+so the second Ctrl+A sends a literal prefix rather than toggling the popup.
+After navigating it targets the newly focused terminal. `BINDINGS` in the
+prefix mod is the shared definition for dispatch and the aligned help rows.
 
 ## Differences from the TUI
 

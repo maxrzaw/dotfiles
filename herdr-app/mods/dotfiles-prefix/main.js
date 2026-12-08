@@ -1,58 +1,130 @@
 import { View, div } from "gpui-kit";
-import { closeOverlay, focused, notify, props, run, spaces, theme } from "herdr";
+import { checking, closeOverlay, focused, nextCommand, notify, props, run, spaces, theme } from "herdr";
 
-const ACTIONS = {
-  c: ["tab.new"],
-  n: ["tab.next"],
-  p: ["tab.prev"],
-  "shift-x": ["tab.close"],
-  "shift-t": ["tab.rename"],
-  "shift-w": ["space.rename"],
-  "shift-p": ["pane.rename"],
-  h: ["pane.split", { direction: "down" }],
-  s: ["pane.split", { direction: "right" }],
-  left: ["pane.go", { direction: "left" }],
-  down: ["pane.go", { direction: "down" }],
-  up: ["pane.go", { direction: "up" }],
-  right: ["pane.go", { direction: "right" }],
-  x: ["pane.close"],
-  z: ["pane.zoom"],
-  q: ["window.close"],
-  "shift-n": ["space.new"],
-  b: ["layout.toggle", { id: "sidebar" }],
-};
+const REPEAT_MS = 500;
 const DIRECTIONS = { h: "left", j: "down", k: "up", l: "right" };
 const SELECTORS = ["j", "k", "l", ";"];
+// Actions are [chord, command, args?, repeatable?]. Dispatch and help share
+// this table; prefix.* commands are handled locally by this view.
+const BINDINGS = [
+  { title: "Tabs & Spaces", rows: [
+    { keys: "c", label: "New tab", actions: [["c", "tab.new"]] },
+    { keys: "n / p", label: "Next / previous tab", actions: [["n", "tab.next"], ["p", "tab.prev"]] },
+    { keys: "1–9", label: "Select tab", actions: Array.from({ length: 9 }, (_, i) => [String(i + 1), "tab.select", { index: i + 1 }]) },
+    { keys: "j / k / l / ;", label: "Tabs 1–4", actions: SELECTORS.map((key, i) => [key, "tab.select", { index: i + 1 }]) },
+    { keys: "Shift+J/K/L/;", label: "Spaces 1–4", actions: SELECTORS.map((key, i) => [`shift-${key}`, "space.select", { index: i + 1 }]) },
+    { keys: "Alt+J/K/L/;", label: "Agents 1–4", actions: SELECTORS.map((key, i) => [`alt-${key}`, "agent.select", { index: i + 1 }]) },
+    { keys: "w", label: "Space picker (j/k)", actions: [["w", "prefix.spaces"]] },
+    { keys: "Shift+N", label: "New space", actions: [["shift-n", "space.new"]] },
+    { keys: "Shift+W", label: "Rename space", actions: [["shift-w", "space.rename"]] },
+    { keys: "Shift+T", label: "Rename tab", actions: [["shift-t", "tab.rename"]] },
+  ] },
+  { title: "Panes & Layout", rows: [
+    { keys: "h", label: "Split below", actions: [["h", "pane.split", { direction: "down" }]] },
+    { keys: "s", label: "Split right", actions: [["s", "pane.split", { direction: "right" }]] },
+    { keys: "← ↓ ↑ →", label: "Focus pane · repeat", actions: ["left", "down", "up", "right"].map(direction => [direction, "pane.go", { direction }, true]) },
+    { keys: "x", label: "Close pane", actions: [["x", "pane.close"]] },
+    { keys: "Shift+X", label: "Close tab", actions: [["shift-x", "tab.close"]] },
+    { keys: "z", label: "Zoom pane", actions: [["z", "pane.zoom"]] },
+    { keys: "r", label: "Resize mode (h/j/k/l)", actions: [["r", "prefix.resize"]] },
+    { keys: "Shift+P", label: "Rename pane", actions: [["shift-p", "pane.rename"]] },
+    { keys: "b", label: "Toggle sidebar", actions: [["b", "layout.toggle", { id: "sidebar" }]] },
+    { keys: "q", label: "Close window; keep terminals", actions: [["q", "window.close"]] },
+  ] },
+  { title: "Footer", rows: [
+    { keys: "Ctrl+A again", label: "Send Ctrl+A to terminal", actions: [["ctrl-a", "prefix.send"]] },
+    { keys: "Esc", label: "Cancel", actions: [["escape", "prefix.cancel"], ["ctrl-c", "prefix.cancel"]] },
+    { keys: "Shift+R", label: "Reload info", actions: [["shift-r", "prefix.reload"]] },
+  ] },
+];
+const ACTIONS = new Map(BINDINGS.flatMap(group => group.rows.flatMap(row => row.actions.map(action => [action[0], action]))));
+
+function chordFor(e) {
+  const key = e.key.toLowerCase(), m = e.modifiers;
+  if (m.platform) return null;
+  if (m.control) return !m.alt ? `ctrl-${key}` : null;
+  const base = key === ":" || key === "semicolon" ? ";" : key;
+  if (m.alt) return SELECTORS.includes(base) ? `alt-${base}` : null;
+  return m.shift || key === ":" ? `shift-${base}` : base;
+}
 
 export default class Prefix extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.mode = "prefix";
+    this.repeat = false;
+    this.generation = 0;
+    this.dismissed = false;
     this.at = Math.max(0, spaces().findIndex(s => s.active));
     this.terminal = focused()?.terminal;
+    // This command is delivered by the scoped binding, ahead of the global opener.
+    if (!checking()) cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (this.dismissed) return;
+        if (command === "send-prefix") this.sendPrefix();
+      }
+    });
   }
 
-  close() {
+  dismiss() {
+    if (this.dismissed) return;
+    this.dismissed = true;
+    this.generation++;
     closeOverlay(props().overlay);
   }
 
   execute(command, args) {
-    this.close();
+    this.dismiss();
     run(command, args);
+  }
+
+  sendPrefix() {
+    if (this.dismissed) return;
+    const terminal = focused()?.terminal ?? this.terminal;
+    if (!terminal) return this.dismiss();
+    this.execute("terminal.send_key", { keys: "ctrl-a", terminal });
+  }
+
+  dispatch(binding, cx) {
+    const [, command, args, repeatable] = binding;
+    if (command === "prefix.cancel") return this.dismiss();
+    if (command === "prefix.send") return this.sendPrefix();
+    if (command === "prefix.resize" || command === "prefix.spaces") {
+      this.repeat = false;
+      this.generation++;
+      this.mode = command === "prefix.resize" ? "resize" : "spaces";
+      cx.notify();
+      return;
+    }
+    if (command === "prefix.reload") {
+      this.dismiss();
+      notify({ title: "Config is live", body: "Save keys, settings or mods to reload; no server reload needed." });
+      return;
+    }
+    if (!repeatable) return this.execute(command, args);
+    run(command, args);
+    this.repeat = true;
+    const generation = ++this.generation;
+    cx.timer.after(REPEAT_MS, () => {
+      if (!this.dismissed && generation === this.generation) this.dismiss();
+    });
+    cx.notify();
   }
 
   key(e, cx) {
     cx.stop_propagation();
-    if (e.is_held && this.mode === "prefix") return;
+    if (this.dismissed) return;
     const key = e.key.toLowerCase();
     const m = e.modifiers;
-    if (key === "escape" || (m.control && key === "c")) {
-      this.close();
-      return;
-    }
+    const binding = ACTIONS.get(chordFor(e));
+    if (key === "escape" || binding?.[1] === "prefix.cancel") return this.dismiss();
+    if (e.is_held && this.mode === "prefix" && !binding?.[3]) return;
+    // Raw-event fallback; normally the scoped binding delivers send-prefix.
+    if (binding?.[1] === "prefix.send") return this.sendPrefix();
     if (this.mode === "resize") {
-      if (key === "enter") this.close();
+      if (key === "enter") this.dismiss();
       else if (DIRECTIONS[key] && !m.control && !m.alt && !m.platform) {
         run("pane.resize", { direction: DIRECTIONS[key], px: m.shift ? 80 : 40 });
       }
@@ -70,43 +142,11 @@ export default class Prefix extends View {
       cx.notify();
       return;
     }
-    // Ctrl+A, Ctrl+A passes the shell's beginning-of-line key through.
-    if (m.control && key === "a" && !m.alt && !m.platform) {
-      this.execute("terminal.send_key", { keys: "ctrl-a", terminal: this.terminal });
-      return;
-    }
-    // Normalize shifted punctuation and letters on macOS and other platforms.
-    const base = key === ":" ? ";" : key === "minus" ? "-" : key === "semicolon" ? ";" : key;
-    if (!m.control && !m.platform) {
-      const index = SELECTORS.indexOf(base);
-      if (index >= 0) {
-        this.execute(m.alt ? "agent.select" : m.shift || key === ":" ? "space.select" : "tab.select", { index: index + 1 });
-        return;
-      }
-      if (!m.alt) {
-        const chord = m.shift ? `shift-${base}` : base;
-        if (/^[1-9]$/.test(chord)) {
-          this.execute("tab.select", { index: Number(chord) });
-          return;
-        }
-        if (chord === "r" || chord === "w") {
-          this.mode = chord === "r" ? "resize" : "spaces";
-          cx.notify();
-          return;
-        }
-        if (chord === "shift-r") {
-          this.close();
-          notify({ title: "Config is live", body: "Save keys, settings or mods to reload; no server reload needed." });
-          return;
-        }
-        if (ACTIONS[chord]) {
-          this.execute(...ACTIONS[chord]);
-          return;
-        }
-      }
-    }
+    // Repeat navigation only: typing x/h/s here must never close or split a pane.
+    if (this.repeat && !binding?.[3]) return this.dismiss();
+    if (binding) return this.dispatch(binding, cx);
     // Unknown prefix keys are consumed, never sent accidentally to a program.
-    this.close();
+    this.dismiss();
   }
 
   render() {
@@ -124,49 +164,26 @@ export default class Prefix extends View {
           .child(`${start + i + 1}. ${s.name}${s.active ? " •" : ""}`)));
       if (!list.length) body = div().child("No spaces yet. Esc, then Ctrl+A Shift+N to create one.");
     } else if (this.mode === "resize") {
-      body = div().child("h / j / k / l resize · Shift doubles step · Enter / Esc finish");
+      body = div().child(`${Object.keys(DIRECTIONS).join(" / ")} resize · Shift doubles step · Enter / Esc finish`);
     } else {
       const group = (title, shortcuts) => div().flex().flex_col().flex_1().min_w(0).gap(7)
         .child(div().h(24).flex_none().font_semibold().text_color(t.muted).mb(3).child(title))
-        .children(shortcuts.map(([keys, label]) => div().flex().h(26).flex_none().gap(10).items_center()
+        .children(shortcuts.map(({ keys, label }) => div().flex().h(26).flex_none().gap(10).items_center()
           .child(div().w(120).flex_none().font_medium().text_color(t.accent).child(keys))
           .child(div().flex_1().min_w(0).child(label))));
       body = div().flex().flex_col().gap(16)
-        .child(div().flex().gap(28)
-          .child(group("Tabs & Spaces", [
-            ["c", "New tab"],
-            ["n / p", "Next / previous tab"],
-            ["1–9", "Select tab"],
-            ["j / k / l / ;", "Tabs 1–4"],
-            ["Shift+J/K/L/;", "Spaces 1–4"],
-            ["Alt+J/K/L/;", "Agents 1–4"],
-            ["w", "Space picker (j/k)"],
-            ["Shift+N", "New space"],
-            ["Shift+W", "Rename space"],
-            ["Shift+T", "Rename tab"],
-          ]))
-          .child(group("Panes & Layout", [
-            ["h", "Split below"],
-            ["s", "Split right"],
-            ["← ↓ ↑ →", "Focus pane"],
-            ["x", "Close pane"],
-            ["Shift+X", "Close tab"],
-            ["z", "Zoom pane"],
-            ["r", "Resize mode (h/j/k/l)"],
-            ["Shift+P", "Rename pane"],
-            ["b", "Toggle sidebar"],
-            ["q", "Close window; keep terminals"],
-          ])))
-        .child(div().border_t(1).border_color(t.border).pt(10).flex().justify_between().gap(16).text_color(t.muted)
-          .child(div().child("Ctrl+A again: send Ctrl+A to terminal"))
-          .child(div().child("Esc: cancel · Shift+R: reload info")));
+        .child(div().flex().gap(28).children(
+          BINDINGS.filter(section => section.title !== "Footer").map(section => group(section.title, section.rows))))
+        .child(div().border_t(1).border_color(t.border).pt(10).text_color(t.muted)
+          .child(this.repeat ? "Arrows repeat · other keys cancel · Esc to finish"
+            : BINDINGS.find(section => section.title === "Footer").rows.map(row => `${row.keys}: ${row.label}`).join(" · ")));
     }
     return div().id("dotfiles-prefix").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .flex().flex_col().gap(14).p(20).text_size(13)
       .bg(t.background).text_color(t.foreground)
       .child(div().font_semibold().text_color(t.accent)
-        .child(this.mode === "prefix" ? "Ctrl+A" : this.mode === "resize" ? "Resize panes" : "Spaces · j/k · Enter"))
+        .child(this.mode === "prefix" ? this.repeat ? `Repeat arrows · ${REPEAT_MS} ms` : "Ctrl+A" : this.mode === "resize" ? "Resize panes" : "Spaces · j/k · Enter"))
       .child(body);
   }
 }

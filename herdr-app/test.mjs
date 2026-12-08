@@ -7,19 +7,31 @@ const source = readFileSync(new URL("./mods/dotfiles-prefix/main.js", import.met
   .replace(/^import .*;\n/gm, "")
   .replace("export default class Prefix", "class Prefix");
 const calls = [];
+let timers = [];
+let commandWaiters = [];
+let focusedTerminal = "t1";
 const list = Array.from({ length: 12 }, (_, i) => ({ id: `s${i + 1}`, name: `Space ${i + 1}`, active: i === 0 }));
-const Prefix = vm.runInNewContext(`${source}\nPrefix`, {
+const { Prefix, BINDINGS, ACTIONS } = vm.runInNewContext(`${source}\n({ Prefix, BINDINGS, ACTIONS })`, {
   View: class {},
+  checking: () => false,
   closeOverlay: id => calls.push(["close", id]),
-  focused: () => ({ terminal: "t1" }),
+  focused: () => ({ terminal: focusedTerminal }),
+  nextCommand: () => new Promise(resolve => commandWaiters.push(resolve)),
   props: () => ({ overlay: "prefix-test" }),
   run: (command, args) => calls.push([command, args]),
   spaces: () => list,
   notify: n => calls.push(["notify", n]),
 });
-const cx = { focus_handle: () => ({ focus() {} }), notify() {}, stop_propagation() {} };
+const cx = {
+  focus_handle: () => ({ focus() {} }), notify() {}, stop_propagation() {},
+  spawn: fn => fn(cx),
+  timer: { after: (ms, fn) => timers.push({ ms, fn }) },
+};
 function fresh() {
   calls.length = 0;
+  timers = [];
+  commandWaiters = [];
+  focusedTerminal = "t1";
   const p = new Prefix();
   p.init({}, cx);
   return p;
@@ -30,7 +42,8 @@ function press(p, key, modifiers = {}) {
 function expectCommand(key, command, args, modifiers) {
   const p = fresh();
   press(p, key, modifiers);
-  assert.equal(JSON.stringify(calls), JSON.stringify([["close", "prefix-test"], [command, args]]));
+  const expected = command === "pane.go" ? [[command, args]] : [["close", "prefix-test"], [command, args]];
+  assert.equal(JSON.stringify(calls), JSON.stringify(expected));
 }
 
 for (let i = 1; i <= 9; i++) expectCommand(String(i), "tab.select", { index: i });
@@ -57,12 +70,7 @@ for (const [key, command, args, modifiers] of [
   ["b", "layout.toggle", { id: "sidebar" }],
   ["a", "terminal.send_key", { keys: "ctrl-a", terminal: "t1" }, { control: true }],
 ]) {
-  // JSON represents the optional argument as null in arrays.
-  const p = fresh();
-  press(p, key, modifiers);
-  assert.equal(calls[0][0], "close");
-  assert.equal(calls[1][0], command);
-  assert.equal(JSON.stringify(calls[1][1]), JSON.stringify(args));
+  expectCommand(key, command, args, modifiers);
 }
 const resize = fresh();
 press(resize, "r");
@@ -90,12 +98,73 @@ const reload = fresh();
 press(reload, "r", { shift: true });
 assert.equal(calls[1][0], "notify");
 
+// Navigation gets a rolling timeout; the initial prefix never times out.
+const navigation = fresh();
+assert.equal(timers.length, 0);
+press(navigation, "left");
+press(navigation, "down");
+assert.equal(navigation.repeat, true);
+assert.equal(timers.length, 2);
+assert.ok(timers.every(timer => timer.ms === 500));
+timers[0].fn();
+assert.equal(calls.length, 2, "an older timeout must not cancel a renewed repeat");
+timers[1].fn();
+assert.equal(calls[2][0], "close");
+timers[1].fn();
+assert.equal(calls.length, 3, "dismissing is idempotent");
+
+for (const key of ["x", "h", "s", "n", "unknown"]) {
+  const p = fresh();
+  press(p, "left");
+  press(p, key);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], "close", "non-arrows cancel repeats without executing another command");
+  timers[0].fn();
+  assert.equal(calls.length, 2);
+}
+const held = fresh();
+held.key({ key: "left", modifiers: {}, is_held: true }, cx);
+assert.equal(calls[0][0], "pane.go", "holding arrows should repeat navigation");
+held.key({ key: "h", modifiers: {}, is_held: true }, cx);
+assert.equal(calls.length, 1, "held keys must not create repeated splits");
+
+// Exercise the mod-command path, not merely the raw key fallback.
+const scoped = fresh();
+assert.equal(commandWaiters.length, 1);
+commandWaiters.shift()("send-prefix");
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(JSON.stringify(calls), JSON.stringify([
+  ["close", "prefix-test"], ["terminal.send_key", { keys: "ctrl-a", terminal: "t1" }],
+]));
+press(scoped, "a", { control: true });
+assert.equal(calls.length, 2, "raw and command delivery must not send the prefix twice");
+const afterNavigation = fresh();
+press(afterNavigation, "right");
+focusedTerminal = "workstation/t9";
+commandWaiters.shift()("send-prefix");
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(calls[2][1].terminal, "workstation/t9", "send prefix to the newly focused terminal, including remote addresses");
+timers[0].fn();
+assert.equal(calls.length, 3);
+assert.equal(typeof Prefix.prototype.close, "undefined", "dismiss must not override the view's cleanup hook");
+
+// Every displayed shortcut declares actions; every dispatch entry has a help row.
+const definitions = BINDINGS.flatMap(group => group.rows.flatMap(row => {
+  assert.ok(row.keys && row.label && row.actions.length);
+  return row.actions;
+}));
+assert.equal(definitions.length, ACTIONS.size, "duplicate chords would silently overwrite a binding");
+assert.equal(definitions.filter(action => action[3]).length, 4);
+assert.ok(definitions.filter(action => action[3]).every(action => action[1] === "pane.go"));
+
 const keys = JSON.parse(readFileSync(new URL("./keys.json", import.meta.url)));
 assert.equal(keys.global["ctrl-a"], "mod.open:dotfiles-prefix");
+assert.equal(keys.terminal["ctrl-a"], "mod.open:dotfiles-prefix");
+assert.equal(keys["mod:dotfiles-prefix"]["ctrl-a"], "dotfiles-prefix.send-prefix");
 const settings = JSON.parse(readFileSync(new URL("./settings.json", import.meta.url)));
 assert.equal(settings.sounds.enabled, false);
 assert.equal(settings.appearance, "dark");
 assert.equal(settings.theme, "catppuccin-mocha");
 const theme = JSON.parse(readFileSync(new URL("./themes/catppuccin-mocha.json", import.meta.url)));
 assert.equal(theme.ansi.length, 16);
-console.log("Prefix dispatch and migrated settings passed.");
+console.log("Prefix dispatch, scoped commands, repeat timing, help definitions, and settings passed.");

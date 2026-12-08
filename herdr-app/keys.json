@@ -61,6 +61,7 @@
     "ctrl-9": "space.select:9"
   },
   "terminal": {
+    "ctrl-a": "mod.open:dotfiles-prefix",
     "cmd-f": "terminal.search",
     "cmd-a": "terminal.select_all",
     "cmd-c": "terminal.copy",
@@ -72,5 +73,8 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "mod:dotfiles-prefix": {
+    "ctrl-a": "dotfiles-prefix.send-prefix"
   }
 }
