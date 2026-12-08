@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("./mods/dotfiles-files/main.js", import.meta.url), "utf8")
-  .replace(/^import .*;\n/gm, "")
+  .replace(/^import .*;\r?\n/gm, "")
   .replace("export async function markIgnored", "async function markIgnored")
   .replace("export default class Files", "class Files");
 let clock = 1000;

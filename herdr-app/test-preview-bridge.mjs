@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("./mods/dotfiles-preview-bridge/main.js", import.meta.url), "utf8")
-  .replace(/^import .*;\n/gm, "")
+  .replace(/^import .*;\r?\n/gm, "")
   .replace("export default class PreviewBridge", "class PreviewBridge");
 let all = [];
 let allPanes = [];

@@ -1,7 +1,9 @@
 import { View, div } from "gpui-kit";
-import { checking, closeOverlay, focused, nextCommand, notify, props, run, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, focused, nextCommand, notify, props, readTextFile, run, spaces, theme } from "herdr";
 
 const REPEAT_MS = 500;
+// Shift+N opens this personal mod when it is linked, else herdr's own dialog.
+const TASK_MOD = "dotfiles-task";
 const DIRECTIONS = { h: "left", j: "down", k: "up", l: "right" };
 const SELECTORS = ["j", "k", "l", ";"];
 // Actions are [chord, command, args?, repeatable?]. Dispatch and help share
@@ -9,13 +11,15 @@ const SELECTORS = ["j", "k", "l", ";"];
 const BINDINGS = [
   { title: "Tabs & Spaces", rows: [
     { keys: "c", label: "New tab", actions: [["c", "tab.new"]] },
-    { keys: "n / p", label: "Next / previous tab", actions: [["n", "tab.next"], ["p", "tab.prev"]] },
+    { keys: "p", label: "Previous tab", actions: [["p", "tab.prev"]] },
     { keys: "1–9", label: "Select tab", actions: Array.from({ length: 9 }, (_, i) => [String(i + 1), "tab.select", { index: i + 1 }]) },
     { keys: "j / k / l / ;", label: "Tabs 1–4", actions: SELECTORS.map((key, i) => [key, "tab.select", { index: i + 1 }]) },
     { keys: "Shift+J/K/L/;", label: "Spaces 1–4", actions: SELECTORS.map((key, i) => [`shift-${key}`, "space.select", { index: i + 1 }]) },
     { keys: "Alt+J/K/L/;", label: "Agents 1–4", actions: SELECTORS.map((key, i) => [`alt-${key}`, "agent.select", { index: i + 1 }]) },
     { keys: "w", label: "Space picker (j/k)", actions: [["w", "prefix.spaces"]] },
-    { keys: "Shift+N", label: "New space", actions: [["shift-n", "space.new"]] },
+    { keys: "n", label: "New space", actions: [["n", "space.new"]] },
+    { keys: "Shift+N", label: "New task space (wizard)", actions: [["shift-n", "prefix.task"]] },
+    { keys: "Shift+D", label: "Close space", actions: [["shift-d", "space.close"]] },
     { keys: "Shift+W", label: "Rename space", actions: [["shift-w", "space.rename"]] },
     { keys: "Shift+T", label: "Rename tab", actions: [["shift-t", "tab.rename"]] },
   ] },
@@ -103,6 +107,16 @@ export default class Prefix extends View {
       notify({ title: "Config is live", body: "Save keys, settings or mods to reload; no server reload needed." });
       return;
     }
+    if (command === "prefix.task") {
+      // mod.open fails on a missing mod, so look for it first and fall back.
+      cx.spawn(async () => {
+        const found = await readTextFile(`${appHome()}/mods/${TASK_MOD}/mod.json`).catch(() => null);
+        if (this.dismissed) return;
+        if (found !== null) this.execute("mod.open", { name: TASK_MOD });
+        else this.execute("space.new");
+      });
+      return;
+    }
     if (!repeatable) return this.execute(command, args);
     run(command, args);
     this.repeat = true;
@@ -162,7 +176,7 @@ export default class Prefix extends View {
           .bg(start + i === this.at ? t.hover : t.background)
           .cursor_pointer().on_click(() => this.execute("space.select", { id: s.id }))
           .child(`${start + i + 1}. ${s.name}${s.active ? " •" : ""}`)));
-      if (!list.length) body = div().child("No spaces yet. Esc, then Ctrl+A Shift+N to create one.");
+      if (!list.length) body = div().child("No spaces yet. Esc, then Ctrl+A n to create one.");
     } else if (this.mode === "resize") {
       body = div().child(`${Object.keys(DIRECTIONS).join(" / ")} resize · Shift doubles step · Enter / Esc finish`);
     } else {

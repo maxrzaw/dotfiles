@@ -9,7 +9,7 @@ import vm from "node:vm";
 const command = promisify(execFile);
 const root = await mkdtemp(join(process.env.TMPDIR || "/private/var/folders/sb/fp6scl912d12vygb9wpv1x7m0000gn/T/opencode", "herdr-files-"));
 const source = (await readFile(new URL("./mods/dotfiles-files/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "")
+  .replace(/^import .*;\r?\n/gm, "")
   .replace("export async function markIgnored", "async function markIgnored")
   .replace("export default class Files", "class Files");
 let calls = [];

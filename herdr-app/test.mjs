@@ -4,12 +4,13 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("./mods/dotfiles-prefix/main.js", import.meta.url), "utf8")
-  .replace(/^import .*;\n/gm, "")
+  .replace(/^import .*;\r?\n/gm, "")
   .replace("export default class Prefix", "class Prefix");
 const calls = [];
 let timers = [];
 let commandWaiters = [];
 let focusedTerminal = "t1";
+let taskModLinked = true;
 const list = Array.from({ length: 12 }, (_, i) => ({ id: `s${i + 1}`, name: `Space ${i + 1}`, active: i === 0 }));
 const { Prefix, BINDINGS, ACTIONS } = vm.runInNewContext(`${source}\n({ Prefix, BINDINGS, ACTIONS })`, {
   View: class {},
@@ -19,12 +20,16 @@ const { Prefix, BINDINGS, ACTIONS } = vm.runInNewContext(`${source}\n({ Prefix, 
   nextCommand: () => new Promise(resolve => commandWaiters.push(resolve)),
   props: () => ({ overlay: "prefix-test" }),
   run: (command, args) => calls.push([command, args]),
+  appHome: () => "/app",
+  readTextFile: async path => (taskModLinked || !path.includes("dotfiles-task") ? "{}" : null),
   spaces: () => list,
   notify: n => calls.push(["notify", n]),
 });
+// The most recent spawned task, so a test can await async dispatch.
+let pending = null;
 const cx = {
   focus_handle: () => ({ focus() {} }), notify() {}, stop_propagation() {},
-  spawn: fn => fn(cx),
+  spawn: fn => (pending = fn(cx)),
   timer: { after: (ms, fn) => timers.push({ ms, fn }) },
 };
 function fresh() {
@@ -54,7 +59,8 @@ for (const [i, key] of ["j", "k", "l", ";"].entries()) {
 }
 expectCommand(":", "space.select", { index: 4 }, { shift: true });
 for (const [key, command, args, modifiers] of [
-  ["c", "tab.new"], ["n", "tab.next"], ["p", "tab.prev"],
+  ["c", "tab.new"], ["n", "space.new"], ["p", "tab.prev"],
+  ["d", "space.close", undefined, { shift: true }],
   ["x", "tab.close", undefined, { shift: true }],
   ["t", "tab.rename", undefined, { shift: true }],
   ["w", "space.rename", undefined, { shift: true }],
@@ -66,7 +72,7 @@ for (const [key, command, args, modifiers] of [
   ["up", "pane.go", { direction: "up" }],
   ["right", "pane.go", { direction: "right" }],
   ["x", "pane.close"], ["z", "pane.zoom"],
-  ["q", "window.close"], ["n", "space.new", undefined, { shift: true }],
+  ["q", "window.close"],
   ["b", "layout.toggle", { id: "sidebar" }],
   ["a", "terminal.send_key", { keys: "ctrl-a", terminal: "t1" }, { control: true }],
 ]) {
@@ -156,6 +162,16 @@ const definitions = BINDINGS.flatMap(group => group.rows.flatMap(row => {
 assert.equal(definitions.length, ACTIONS.size, "duplicate chords would silently overwrite a binding");
 assert.equal(definitions.filter(action => action[3]).length, 4);
 assert.ok(definitions.filter(action => action[3]).every(action => action[1] === "pane.go"));
+
+// Shift+N opens the task mod when it is linked, else falls back to herdr's dialog.
+for (const [linked, expected] of [[true, ["mod.open", { name: "dotfiles-task" }]], [false, ["space.new", undefined]]]) {
+  taskModLinked = linked;
+  const p = fresh();
+  press(p, "n", { shift: true });
+  await pending;
+  assert.equal(JSON.stringify(calls), JSON.stringify([["close", "prefix-test"], expected]));
+}
+taskModLinked = true;
 
 const keys = JSON.parse(readFileSync(new URL("./keys.json", import.meta.url)));
 assert.equal(keys.global["ctrl-a"], "mod.open:dotfiles-prefix");

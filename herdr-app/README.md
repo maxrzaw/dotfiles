@@ -26,7 +26,7 @@ Press **Ctrl+A**, release, then:
 | `1`–`9`, `j` / `k` / `l` / `;` | Tabs by index / tabs 1–4                                          |
 | Shift+`j` / `k` / `l` / `;`    | Spaces 1–4                                                        |
 | Alt+`j` / `k` / `l` / `;`      | Agents 1–4 (sidebar navigation order)                             |
-| `c`, `n`, `p`                  | New / next / previous tab                                         |
+| `c`, `p`                       | New / previous tab (`n` is now New space)                         |
 | Shift+`x`                     | Close tab                                                         |
 | Shift+`w`, Shift+`t`, Shift+`p` | Rename space / tab / pane (matches the TUI)                         |
 | `h`, `s`                       | Split below / right (horizontal divider / side-by-side)            |
@@ -34,7 +34,9 @@ Press **Ctrl+A**, release, then:
 | `x`, `z`                       | Close / zoom pane                                                 |
 | `r`                            | Resize mode: h/j/k/l, Shift for larger steps, Enter/Esc to finish |
 | `w`                            | Space picker: j/k or arrows, Enter, or 1–9; Esc cancels           |
-| Shift+`n`                      | New space                                                         |
+| `n`                            | New space (herdr's own dialog)                                    |
+| Shift+`n`                      | New task space wizard (`dotfiles-task`; falls back to `n` if the mod is not linked) |
+| Shift+`d`                      | Close space (asks to confirm)                                     |
 | `b`                            | Toggle sidebar                                                    |
 | `q`                            | Close window; core terminals keep running                         |
 | Shift+`r`                      | Explain live reload (saving config already applies it)            |
@@ -79,6 +81,7 @@ node ~/dotfiles/herdr-app/test.mjs
 node ~/dotfiles/herdr-app/test-files.mjs
 node ~/dotfiles/herdr-app/test-markdown.mjs
 node ~/dotfiles/herdr-app/test-preview-bridge.mjs
+node ~/dotfiles/herdr-app/test-task.mjs
 nvim --headless -u NONE -l nvim/tests/herdr-preview.lua
 herdr-app check ~/.config/herdr-app/mods/dotfiles-prefix
 herdr-app check ~/.config/herdr-app/mods/dotfiles-files
@@ -168,6 +171,24 @@ acknowledgment that a desktop is connected.
 The bridge and Files handoff were tested against the local live core/window.
 Remote-machine routing is unit-tested with machine-qualified terminal/tab IDs;
 a live remote test still needs a configured remote core.
+
+## Moving from a remote machine's TUI
+
+The app can keep its spaces on a remote machine (listed by `hc machine ls`), so
+the terminals still run under that machine's own `hc`. Nothing runs locally
+except the window.
+
+- `bin/import-tui-session` is a throwaway: it reads the remote TUI session over
+  ssh and recreates each workspace as a space on that machine
+  (`--host <ssh alias> --machine <hc machine>`, plus `--dry-run`, `--only <name>`).
+  Re-running skips spaces that already exist. Delete it when the move is done.
+- The `dotfiles-task` mod replaces `herdr-task` for the app. Prefix Shift+N (or the
+  palette: Ctrl+Shift+P → "New task space") opens a short wizard: machine (skipped
+  when there is only one), name, folder. It makes a space on that machine with agent /
+  editor / lazygit / shell tabs. In the folder step, matching folders appear as you type;
+  Up/Down choose one and Enter fills it in (Tab is the window's, so it is not used).
+  No machine name is stored in the mod. `herdr-task` and `new-worktree --herdr` still
+  drive the TUI and are unchanged; they cannot reach the app from the remote machine.
 
 ### Windows links without admin
 

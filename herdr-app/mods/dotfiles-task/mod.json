@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "New task space",
+  "palette": [
+    { "title": "New task space (agent / editor / lazygit / shell)", "command": "mod.open", "args": { "name": "dotfiles-task" }, "words": "task workspace space herdr-task remote" }
+  ],
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 60,
+    "width": 520
+  }
+}
