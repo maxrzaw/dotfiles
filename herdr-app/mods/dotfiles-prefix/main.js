@@ -1,5 +1,14 @@
 import { View, div } from "gpui-kit";
-import { appHome, checking, closeOverlay, focused, nextCommand, notify, props, readTextFile, run, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, focused, layout, nextCommand, notify, props, readTextFile, run, spaces, theme } from "herdr";
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
 
 const REPEAT_MS = 500;
 // Shift+N opens this personal mod when it is linked, else herdr's own dialog.
@@ -33,6 +42,8 @@ const BINDINGS = [
     { keys: "r", label: "Resize mode (h/j/k/l)", actions: [["r", "prefix.resize"]] },
     { keys: "Shift+P", label: "Rename pane", actions: [["shift-p", "pane.rename"]] },
     { keys: "b", label: "Toggle sidebar", actions: [["b", "layout.toggle", { id: "sidebar" }]] },
+    { keys: "g", label: "Toggle PRs panel", actions: [["g", "prefix.prs"]] },
+    { keys: "t", label: "Toggle work board", actions: [["t", "prefix.work"]] },
     { keys: "q", label: "Close window; keep terminals", actions: [["q", "window.close"]] },
   ] },
   { title: "Footer", rows: [
@@ -115,6 +126,15 @@ export default class Prefix extends View {
         if (found !== null) this.execute("mod.open", { name: TASK_MOD });
         else this.execute("space.new");
       });
+      return;
+    }
+    const sidePanel = { "prefix.prs": "prs", "prefix.work": "work" }[command];
+    if (sidePanel) {
+      // Same as the tab bar's panel buttons: close it if showing, else select and show it.
+      const panel = findNode(layout(), "panel"), body = findNode(layout(), "panel-body");
+      if (panel && !panel.hidden && body?.active === sidePanel) return this.execute("layout.hide", { id: "panel" });
+      this.execute("layout.select", { stack: "panel-body", child: sidePanel });
+      run("layout.show", { id: "panel" });
       return;
     }
     if (!repeatable) return this.execute(command, args);

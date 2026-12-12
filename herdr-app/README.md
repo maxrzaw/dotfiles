@@ -82,10 +82,17 @@ node ~/dotfiles/herdr-app/test-files.mjs
 node ~/dotfiles/herdr-app/test-markdown.mjs
 node ~/dotfiles/herdr-app/test-preview-bridge.mjs
 node ~/dotfiles/herdr-app/test-task.mjs
+node ~/dotfiles/herdr-app/test-prs.mjs
+node ~/dotfiles/herdr-app/test-work.mjs
+node ~/dotfiles/herdr-app/test-maxwell-contract.mjs
+node ~/dotfiles/herdr-app/test-maxwell-contract.mjs work
 nvim --headless -u NONE -l nvim/tests/herdr-preview.lua
 herdr-app check ~/.config/herdr-app/mods/dotfiles-prefix
 herdr-app check ~/.config/herdr-app/mods/dotfiles-files
 herdr-app check ~/.config/herdr-app/mods/dotfiles-preview-bridge
+herdr-app check ~/.config/herdr-app/mods/dotfiles-prs
+herdr-app check ~/.config/herdr-app/mods/dotfiles-tabs
+herdr-app check ~/.config/herdr-app/mods/dotfiles-work
 herdr-app status
 ```
 
@@ -171,6 +178,92 @@ acknowledgment that a desktop is connected.
 The bridge and Files handoff were tested against the local live core/window.
 Remote-machine routing is unit-tested with machine-qualified terminal/tab IDs;
 a live remote test still needs a configured remote core.
+
+## Pull requests panel
+
+`dotfiles-prs` lists PRs in the sections its source defines (mine, my team's
+reviews, or any company rule; titles come from the source too). It is a
+third side panel (stack child `prs`) beside
+Files and Changes: click **PRs** in the tab bar or press prefix `g`. Like the
+other panels, the choice is remembered per space.
+
+A PR whose source branch is checked out in a space shows that space's mark as a
+chip; click it to go there. If several spaces have the branch, the one named for
+the PR's repo (or whose folder path contains it) wins, else the first. Click a
+row to expand it: branches, reviewer votes, comments, checks, and **Go to space**,
+**Open in browser** and **Copy branch**.
+
+Pipeline status is kept apart from review status and never changes the state
+chip. A small icon on each row sums up the **required** checks (✓ passed,
+✗ failed, spinner running, hollow circle not run; none when the PR has no
+checks). The expanded row lists every check, required and optional, builds and
+status gates alike; one with a run opens it. Failed and not-run builds get a
+re-queue button (status gates can't be re-queued); the row updates a few seconds
+later. Passed is green. A folded section shows a red dot when a required check
+failed, beside its review dot.
+
+The PRs button needs `dotfiles-tabs`, a clone of the shipped `sheet-tabs` whose
+changes are the extra button (`EXTRA_PANELS`) and hiding it while
+`~/.config/maxwell/sources.json` has no `prs` entry (reread every minute; prefix
+`g` still opens the panel). It does not receive upstream updates to `sheet-tabs`.
+
+### Data
+
+The panel gets its PRs from the Maxwell source named `prs` in
+`~/.config/maxwell/sources.json` (`maxwell-contract.md` is the spec). The primary
+source is the private `maxwell` repo on dev_vm; nothing company-specific lives
+in dotfiles. This Windows machine runs it there:
+
+```json
+{ "prs": { "on": "dev_vm", "command": ["node", "/home/mzawisa/dev/maxwell/bin/maxwell.ts", "prs"] } }
+```
+
+`"command": "sample"` uses fictional built-in data (`mods/dotfiles-prs/sample.js`)
+instead, for trying the UI anywhere.
+
+- While the panel is showing it asks every 5 minutes, every 30 s while a check
+  is running, and at once when it opens or on ↻ (which passes `--refresh`). It
+  asks nothing while hidden or while the window is.
+- The last good response is kept, so a failing or missing source still leaves
+  data on screen, under a banner saying what went wrong: stale data (the source
+  couldn't fetch, e.g. `az login` expired), couldn't refresh, source not found,
+  incompatible version, or a bad `sources.json`. Failures retry after a minute,
+  then every 5 minutes.
+- With no file or no `prs` entry the panel explains how to set one up.
+
+`test-maxwell-contract.mjs` checks a source against the contract: no arguments
+for the sample, or the command, e.g.
+`MSYS_NO_PATHCONV=1 node test-maxwell-contract.mjs --on dev_vm node /home/mzawisa/dev/maxwell/bin/maxwell.ts prs`
+(the variable stops Git Bash rewriting the remote path). It only reads.
+
+## Work board panel
+
+`dotfiles-work` is a kanban board for the side panel (stack child `work`): click
+**Work** in the tab bar or press prefix `t`. It reads the Maxwell source named
+`work` (`maxwell-contract.md` has the payload), which defines the boards, their
+columns, badges, and what needs attention. Only ids, titles and columns are
+required; the panel leaves out whatever else a source doesn't send.
+
+- Each column is a collapsible section with its count, against its
+  work-in-progress limit when it has one. Done columns start folded. Folding,
+  the chosen board and the filter are remembered.
+- With several boards, pills under the header switch between them; a pill shows
+  a dot when its board has high or normal attention.
+- Cards keep the source's order, so a column that merges states (PO Approval
+  above Done) is sorted by the source; each card's `status` shows as a chip.
+  A dot shows attention: high (with its reason on
+  the card), normal, or low (reason on hover). A folded column shows a dot for
+  its most urgent high or normal card.
+- The person icon shows only cards assigned to me, when the source says which.
+- A card whose linked branch is checked out in a space gets that space's chip.
+  Click a card for its details, linked PRs, **Go to space**, **Open in browser**
+  and **Copy id**.
+- Polling, the last-good data, problem banners and setup help work as in the
+  PRs panel. There is no `work` source in Maxwell yet, so this machine's
+  `sources.json` points `work` at the fictional sample.
+
+Mods can't import each other's files, so each Maxwell panel keeps an identical
+copy of `source.js`; `test-work.mjs` fails if they differ.
 
 ## Moving from a remote machine's TUI
 

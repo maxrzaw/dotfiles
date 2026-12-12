@@ -11,6 +11,7 @@ let timers = [];
 let commandWaiters = [];
 let focusedTerminal = "t1";
 let taskModLinked = true;
+let layoutRoot = null;
 const list = Array.from({ length: 12 }, (_, i) => ({ id: `s${i + 1}`, name: `Space ${i + 1}`, active: i === 0 }));
 const { Prefix, BINDINGS, ACTIONS } = vm.runInNewContext(`${source}\n({ Prefix, BINDINGS, ACTIONS })`, {
   View: class {},
@@ -23,6 +24,7 @@ const { Prefix, BINDINGS, ACTIONS } = vm.runInNewContext(`${source}\n({ Prefix, 
   appHome: () => "/app",
   readTextFile: async path => (taskModLinked || !path.includes("dotfiles-task") ? "{}" : null),
   spaces: () => list,
+  layout: () => layoutRoot,
   notify: n => calls.push(["notify", n]),
 });
 // The most recent spawned task, so a test can await async dispatch.
@@ -172,6 +174,22 @@ for (const [linked, expected] of [[true, ["mod.open", { name: "dotfiles-task" }]
   assert.equal(JSON.stringify(calls), JSON.stringify([["close", "prefix-test"], expected]));
 }
 taskModLinked = true;
+
+// g and t open the PRs panel and work board in the side stack, or close the one already showing.
+const panelLayout = (hidden, active) => ({ id: "root", children: [{ id: "panel", hidden, children: [{ id: "panel-body", active, children: [] }] }] });
+for (const [key, child] of [["g", "prs"], ["t", "work"]]) {
+  for (const [hidden, active, expected] of [
+    [true, "files", [["close", "prefix-test"], ["layout.select", { stack: "panel-body", child }], ["layout.show", { id: "panel" }]]],
+    [false, "files", [["close", "prefix-test"], ["layout.select", { stack: "panel-body", child }], ["layout.show", { id: "panel" }]]],
+    [false, child === "prs" ? "work" : "prs", [["close", "prefix-test"], ["layout.select", { stack: "panel-body", child }], ["layout.show", { id: "panel" }]]],
+    [false, child, [["close", "prefix-test"], ["layout.hide", { id: "panel" }]]],
+  ]) {
+    layoutRoot = panelLayout(hidden, active);
+    const p = fresh();
+    press(p, key);
+    assert.equal(JSON.stringify(calls), JSON.stringify(expected), `${key} with ${active} ${hidden ? "hidden" : "shown"}`);
+  }
+}
 
 const keys = JSON.parse(readFileSync(new URL("./keys.json", import.meta.url)));
 assert.equal(keys.global["ctrl-a"], "mod.open:dotfiles-prefix");

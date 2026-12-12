@@ -301,7 +301,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "sheet-tabs"
+            "mod": "dotfiles-tabs"
           },
           "size": {
             "px": 46
@@ -382,6 +382,20 @@
                             "props": {
                               "bare": true
                             }
+                          }
+                        },
+                        {
+                          "id": "prs",
+                          "type": "block",
+                          "content": {
+                            "mod": "dotfiles-prs"
+                          }
+                        },
+                        {
+                          "id": "work",
+                          "type": "block",
+                          "content": {
+                            "mod": "dotfiles-work"
                           }
                         }
                       ],
