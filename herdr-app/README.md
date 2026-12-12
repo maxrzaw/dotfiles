@@ -209,6 +209,10 @@ changes are the extra button (`EXTRA_PANELS`) and hiding it while
 
 ### Data
 
+For GitHub PRs and issues, use the read-only adapter in
+[`../maxwell-github/`](../maxwell-github/README.md). Its repository list and both
+source entries are local to each machine; no panel changes are needed.
+
 The panel gets its PRs from the Maxwell source named `prs` in
 `~/.config/maxwell/sources.json` (`maxwell-contract.md` is the spec). The primary
 source is the private `maxwell` repo on dev_vm; nothing company-specific lives
