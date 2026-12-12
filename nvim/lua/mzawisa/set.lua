@@ -30,7 +30,7 @@ if not vim.g.vscode then
     -- Interface options
     vim.opt.number = true
     vim.opt.relativenumber = true
-    vim.opt.colorcolumn = { 120 }
+    vim.opt.colorcolumn = "120"
 end
 
 -- Line Wrapping
@@ -71,13 +71,6 @@ vim.opt.updatetime = 300
 vim.opt.timeout = true
 vim.opt.timeoutlen = 500 -- how long to wait between key combinations
 
--- netrw
-vim.g.netrw_bufsettings = "noma nomod nonu nobl nowrap ro rnu"
-vim.g.netrw_preview = 1
-vim.g.netrw_winsize = 40
-vim.g.netrw_altfile = 1
-vim.g.netrw_keepj = "keepj"
-
 if vim.version().minor >= 10 then
     vim.opt.smoothscroll = true
 end
@@ -96,7 +89,14 @@ if vim.g.windows ~= 1 and vim.env.DISPLAY == nil and vim.env.WAYLAND_DISPLAY == 
     vim.g.clipboard = {
         name = "OSC 52",
         copy = { ["+"] = osc52.copy("+"), ["*"] = osc52.copy("*") },
-        paste = { ["+"] = function() return {} end, ["*"] = function() return {} end },
+        paste = {
+            ["+"] = function()
+                return {}
+            end,
+            ["*"] = function()
+                return {}
+            end,
+        },
     }
 end
 
