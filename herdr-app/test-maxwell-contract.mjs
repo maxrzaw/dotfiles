@@ -66,6 +66,10 @@ function checkPr(p, where) {
   assert.ok(p.id && p.title.trim() === p.title, `${at}: id set, title trimmed`);
   assert.ok(isUrl(p.url), `${at}: url`);
   assert.ok(isIso(p.createdAt), `${at}: createdAt`);
+  if (p.changedAt != null) {
+    assert.ok(isIso(p.changedAt), `${at}: changedAt`);
+    assert.ok(Date.parse(p.changedAt) >= Date.parse(p.createdAt), `${at}: changedAt is not before createdAt`);
+  }
   assert.equal(typeof p.draft, "boolean", `${at}: draft`);
   assert.equal(typeof p.byMe, "boolean", `${at}: byMe`);
   assert.equal(typeof p.conflicts, "boolean", `${at}: conflicts`);
@@ -82,6 +86,11 @@ function checkPr(p, where) {
   if (p.threads !== null) {
     assert.ok(Number.isInteger(p.threads?.total) && Number.isInteger(p.threads?.active), `${at}: threads counts`);
     assert.ok(p.threads.active <= p.threads.total, `${at}: active threads <= total`);
+    if (p.threads.mine != null) {
+      const { waiting, replied } = p.threads.mine;
+      assert.ok(Number.isInteger(waiting) && Number.isInteger(replied) && waiting >= 0 && replied >= 0, `${at}: threads.mine counts`);
+      assert.ok(waiting + replied <= p.threads.active, `${at}: your threads are among the open ones`);
+    }
   }
   assert.ok(Array.isArray(p.checks), `${at}: checks`);
   for (const c of p.checks) {

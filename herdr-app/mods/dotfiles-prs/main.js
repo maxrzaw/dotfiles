@@ -75,8 +75,33 @@ function age(iso, now) {
   return { text: `${Math.floor(days / 30)}mo`, days };
 }
 
-// One state per PR, most pressing first. `tone` names a theme color.
-function stateOf(pr, mine) {
+// Your "reviewed" marks on others' PRs: id → when marked (ms), kept on this machine.
+function loadMarks() {
+  try {
+    const marks = JSON.parse(localStorage.getItem("reviewed") ?? "{}");
+    return marks && typeof marks === "object" && !Array.isArray(marks) ? marks : {};
+  } catch { return {}; }
+}
+
+// "reviewed" until the source says the PR changed after the mark, then "updated".
+// A source that sends no changedAt keeps a mark until it's cleared.
+function markOf(pr, marks) {
+  const at = pr.byMe ? undefined : marks?.[pr.id];
+  if (typeof at !== "number") return null;
+  return Date.parse(pr.changedAt ?? "") > at ? "updated" : "reviewed";
+}
+
+// One state per PR, most pressing first. `tone` names a theme color. A mark of
+// yours replaces the state on someone else's PR, except when they answered you.
+function stateOf(pr, mine, mark = null) {
+  const state = reviewState(pr, mine);
+  if (mine || !mark || state.key === "replied") return state;
+  return mark === "updated"
+    ? { key: "updated", label: "Updated", tone: "accent" }
+    : { key: "reviewed", label: "Reviewed", tone: "dim" };
+}
+
+function reviewState(pr, mine) {
   const votes = pr.reviewers.map(r => r.vote);
   const required = pr.reviewers.filter(r => r.required);
   if (pr.draft) return { key: "draft", label: "Draft", tone: "dim" };
@@ -84,6 +109,10 @@ function stateOf(pr, mine) {
   if (votes.includes("rejected")) return { key: "rejected", label: "Rejected", tone: "blocked" };
   if (votes.includes("waitingForAuthor")) return { key: "waiting", label: mine ? "Changes asked" : "On author", tone: mine ? "blocked" : "dim" };
   if (mine && pr.threads?.active) return { key: "comments", label: `${pr.threads.active} to resolve`, tone: "working" };
+  // On someone else's PR: an answer to your comment is your turn; your unanswered comments are theirs.
+  const yours = mine ? null : pr.threads?.mine;
+  if (yours?.replied) return { key: "replied", label: "Replied", tone: "accent" };
+  if (yours?.waiting) return { key: "waiting", label: "On author", tone: "dim" };
   if (required.length && required.every(r => r.vote === "approved" || r.vote === "approvedWithSuggestions")) return { key: "approved", label: "Approved", tone: "done" };
   if (mine && !pr.reviewers.length) return { key: "unassigned", label: "No reviewers", tone: "dim" };
   return mine ? { key: "review", label: "In review", tone: "muted" } : { key: "review", label: "Needs review", tone: "accent" };
@@ -143,7 +172,7 @@ const DEFAULT_TARGETS = new Set(["main", "master", "develop"]);
 
 // States that call for action, shown as a dot on a folded section.
 const NEEDS_ME = new Set(["conflicts", "rejected", "waiting", "comments"]);
-const NEEDS_TEAM = new Set(["review"]);
+const NEEDS_TEAM = new Set(["review", "replied", "updated"]);
 
 
 // How each problem reads in the banner. notSetUp gets the setup view instead.
@@ -165,7 +194,7 @@ function loadLast() {
 const allPrs = data => data.sections.flatMap(s => s.prs);
 const hasRunning = data => allPrs(data).some(pr => pr.checks?.some(c => c.state === "running"));
 // Whether a PR's state calls for action depends on whose PR it is.
-const needsAction = pr => (pr.byMe ? NEEDS_ME : NEEDS_TEAM).has(stateOf(pr, pr.byMe).key);
+const needsAction = (pr, marks) => (pr.byMe ? NEEDS_ME : NEEDS_TEAM).has(stateOf(pr, pr.byMe, markOf(pr, marks)).key);
 
 // Shared by every instance of the panel: Herdr can mount the block again (a
 // restart, a space switch) while an earlier call is still running, and the
@@ -211,6 +240,7 @@ export default class PullRequests extends View {
     try { this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]")); }
     catch { this.folded = new Set(); }
     this.data = loadLast();
+    this.marks = loadMarks();
     this.problem = null;
     this.sample = false;
     this.loading = false;
@@ -252,6 +282,7 @@ export default class PullRequests extends View {
         this.sample = entry.command === "sample";
         this.data = body;
         localStorage.setItem("last", JSON.stringify(body));
+        if (!body.stale) this.forgetClosed(body);
         this.problem = body.stale ? { kind: "stale", message: String(body.stale.error ?? "Fetch failed") } : null;
       } catch (e) {
         // Busy is Herdr's limit, not the source failing: keep what is shown and retry.
@@ -264,6 +295,32 @@ export default class PullRequests extends View {
         cx.notify();
       }
     });
+  }
+
+  // The mark starts no earlier than the PR's last change, so a clock running
+  // behind the source's can't make a fresh mark read as updated.
+  markReviewed(pr, cx) {
+    const changed = Date.parse(pr.changedAt ?? "");
+    this.saveMarks({ ...this.marks, [pr.id]: Math.max(Date.now(), Number.isFinite(changed) ? changed : 0) });
+    cx.notify();
+  }
+
+  unmark(pr, cx) {
+    const { [pr.id]: _gone, ...rest } = this.marks;
+    this.saveMarks(rest);
+    cx.notify();
+  }
+
+  saveMarks(marks) {
+    this.marks = marks;
+    localStorage.setItem("reviewed", JSON.stringify(marks));
+  }
+
+  // Marks for PRs no longer listed (merged, abandoned) are dropped.
+  forgetClosed(body) {
+    const listed = new Set(allPrs(body).map(pr => pr.id));
+    const kept = Object.fromEntries(Object.entries(this.marks).filter(([id]) => listed.has(id)));
+    if (Object.keys(kept).length !== Object.keys(this.marks).length) this.saveMarks(kept);
   }
 
   toggleSection(id, cx) {
@@ -426,7 +483,7 @@ export default class PullRequests extends View {
     const color = t[state.tone] ?? t.dim;
     const dot = div().size(7).rounded_full();
     const slot = h_flex().w(10).flex_none().items_center().justify_center();
-    return state.key === "draft" || state.key === "review" && state.tone === "muted"
+    return state.key === "draft" || state.key === "reviewed" || state.key === "review" && state.tone === "muted"
       ? slot.child(dot.border(1.5).border_color(color))
       : slot.child(dot.bg(color));
   }
@@ -471,7 +528,7 @@ export default class PullRequests extends View {
     }));
   }
 
-  details(t, pr, space) {
+  details(t, pr, space, mark) {
     const reviewers = pr.reviewers.length
       ? v_flex().flex_1().min_w(0).gap(2).children(pr.reviewers.map(r => {
           const vote = voteOf(r.vote);
@@ -490,7 +547,11 @@ export default class PullRequests extends View {
       .child(this.detail(t, "Reviewers", reviewers))
       .when(Boolean(pr.threads), el => el.child(this.detail(t, "Comments",
         div().text_color(pr.threads.active ? t.working : t.muted)
-          .child(`${pr.threads.total} thread${pr.threads.total === 1 ? "" : "s"} · ${pr.threads.active} active`))))
+          .child([
+            `${pr.threads.total} thread${pr.threads.total === 1 ? "" : "s"} · ${pr.threads.active} active`,
+            ...(!pr.byMe && pr.threads.mine?.replied ? [`${pr.threads.mine.replied} answered you`] : []),
+            ...(!pr.byMe && pr.threads.mine?.waiting ? [`${pr.threads.mine.waiting} of yours unanswered`] : []),
+          ].join(" · ")))))
       .when(Boolean(pr.checks?.length), el => el.child(this.detail(t, "Checks", this.builds(t, pr))))
       .when(pr.conflicts, el => el.child(this.detail(t, "Merge",
         div().text_color(t.blocked).child("Conflicts with the target branch"))))
@@ -500,12 +561,17 @@ export default class PullRequests extends View {
         .child(this.action(t, `pr-open-${pr.key}`, `${ICON}external-link.svg`, "Open in browser",
           cx => cx.open_url(pr.url), !space))
         .child(this.action(t, `pr-copy-${pr.key}`, copied ? `${CHROME}check.svg` : `${CHROME}git-branch.svg`,
-          copied ? "Copied" : "Copy branch", cx => this.copyBranch(pr, cx))));
+          copied ? "Copied" : "Copy branch", cx => this.copyBranch(pr, cx)))
+        .when(!pr.byMe && mark !== "reviewed", el => el.child(this.action(t, `pr-mark-${pr.key}`, `${CHROME}check.svg`,
+          "Mark reviewed", cx => this.markReviewed(pr, cx))))
+        .when(!pr.byMe && Boolean(mark), el => el.child(this.action(t, `pr-unmark-${pr.key}`, `${CHROME}x.svg`,
+          "Unmark", cx => this.unmark(pr, cx)))));
   }
 
   row(t, pr, now, all) {
     const mine = pr.byMe;
-    const state = stateOf(pr, mine);
+    const mark = markOf(pr, this.marks);
+    const state = stateOf(pr, mine, mark);
     const builds = buildsOf(pr);
     const space = spaceFor(pr, all);
     const open = this.expanded === pr.key;
@@ -518,7 +584,7 @@ export default class PullRequests extends View {
       .child(h_flex().gap(7).items_center()
         .child(this.dot(t, state))
         .child(div().flex_1().min_w(0).text_size(13).when(!open, el => el.truncate())
-          .text_color(pr.draft ? t.muted : t.foreground).child(pr.title.trim()))
+          .text_color(pr.draft || state.key === "reviewed" ? t.muted : t.foreground).child(pr.title.trim()))
         .child(div().flex_none().self_start().text_size(11.5)
           .text_color(days >= STALE_DAYS ? t.ansi3 : t.dim).child(ago)))
       .child(h_flex().pl(17).gap(6).items_center()
@@ -529,14 +595,14 @@ export default class PullRequests extends View {
           .child(svg(`${ICON}message.svg`).size(11)).child(String(pr.threads.total))))
         .when(Boolean(builds), el => el.child(this.buildIcon(t, pr, builds)))
         .child(this.stateChip(t, state)))
-      .when(open, el => el.child(this.details(t, pr, space)));
+      .when(open, el => el.child(this.details(t, pr, space, mark)));
   }
 
   section(t, { id, title, empty, truncated, prs: list }, now, all) {
     const open = !this.folded.has(id);
     // Review and builds each get their own dot, so a red one always means a failing build.
     // The review dot takes my color when one of my own PRs needs me.
-    const attention = list.filter(needsAction);
+    const attention = list.filter(pr => needsAction(pr, this.marks));
     const forMe = attention.some(pr => pr.byMe);
     const failing = list.some(pr => buildsOf(pr)?.key === "failed");
     const header = h_flex().id(`prs-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center()
@@ -552,7 +618,9 @@ export default class PullRequests extends View {
       .child(svg(`${CHROME}chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim));
     if (!open) return [header];
     if (!list.length) return [header, div().px(25).py(4).text_size(12).text_color(t.dim).child(empty ?? "Nothing here.")];
-    const sorted = [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    // Newest first, with the ones you marked reviewed (and unchanged since) at the bottom.
+    const resting = pr => Number(markOf(pr, this.marks) === "reviewed");
+    const sorted = [...list].sort((a, b) => resting(a) - resting(b) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const rows = sorted.map(pr => this.row(t, { ...pr, key: `${id}:${pr.id}` }, now, all));
     const more = truncated ? [div().px(25).py(4).text_size(11.5).text_color(t.dim).child("More matched than the source returns.")] : [];
     return [header, ...rows, ...more];

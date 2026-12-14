@@ -80,9 +80,23 @@ let spaceList = [];
 let layoutRoot = null;
 let respond = async () => sample(["list"]);
 const store = new Map();
-const { PullRequests, spaceFor, stateOf, buildsOf, source: shared, isPrList } = vm.runInNewContext(
-  `${script("./mods/dotfiles-prs/main.js")}\n({ PullRequests, spaceFor, stateOf, buildsOf, source, isPrList })`, {
+// UI builders: every method chains; `when` runs its branch; text children and
+// element ids are recorded in order; event handlers don't run.
+const rendered = [];
+const node = new Proxy(function () {}, {
+  get: (_t, name) => (...args) => {
+    if (name === "when") return args[0] ? args[1](node) : node;
+    if (name === "id") rendered.push(`#${args[0]}`);
+    if (name === "child" && typeof args[0] === "string") rendered.push(args[0]);
+    if (!String(name).startsWith("on_")) for (const a of args) if (typeof a === "function" && name !== "tooltip") a(node);
+    return node;
+  },
+});
+const ui = () => node;
+const { PullRequests, spaceFor, stateOf, markOf, buildsOf, source: shared, isPrList } = vm.runInNewContext(
+  `${script("./mods/dotfiles-prs/main.js")}\n({ PullRequests, spaceFor, stateOf, markOf, buildsOf, source, isPrList })`, {
     View: class {},
+    div: ui, svg: ui, v_flex: ui, h_flex: ui,
     SourceError: src.SourceError,
     sample,
     sourcesPath: src.sourcesPath,
@@ -136,6 +150,15 @@ assert.equal(stateOf({ ...pr, reviewers: [r("approved"), r("rejected", false)] }
 assert.equal(stateOf({ ...pr, reviewers: [r("waitingForAuthor")] }, true).label, "Changes asked");
 assert.equal(stateOf({ ...pr, reviewers: [r("waitingForAuthor")] }, false).label, "On author");
 assert.equal(stateOf({ ...pr, threads: { total: 2, active: 1 } }, true).label, "1 to resolve");
+// Your own comments on someone else's PR.
+const yours = (waiting, replied) => ({ ...pr, threads: { total: 2, active: 2, mine: { waiting, replied } } });
+assert.equal(stateOf(yours(1, 0), false).label, "On author", "your comment waits on the author");
+assert.equal(stateOf(yours(1, 0), false).key, "waiting");
+assert.equal(stateOf(yours(1, 1), false).label, "Replied", "an answer is your turn, even with another still waiting");
+assert.equal(stateOf(yours(0, 0), false).label, "Needs review");
+assert.equal(stateOf({ ...pr, threads: { total: 2, active: 2 } }, false).label, "Needs review", "a source that can't tell");
+assert.equal(stateOf({ ...yours(1, 0), reviewers: [r("approved")] }, false).label, "On author", "before approved");
+assert.equal(stateOf(yours(1, 0), true).label, "2 to resolve", "on your own PR the open threads count as before");
 assert.equal(stateOf({ ...pr, reviewers: [r("approved"), r("approvedWithSuggestions"), r("none", false)] }, false).key, "approved");
 assert.equal(stateOf({ ...pr, reviewers: [r("approved"), r("none")] }, false).key, "review");
 assert.equal(stateOf(pr, false).label, "Needs review");
@@ -339,4 +362,71 @@ const first = timers.at(-1);
 view.copyBranch({ ...row, key: "db:7" }, cx);
 first.fn(cx);
 assert.equal(view.copied.key, "db:7");
-console.log("dotfiles-prs: sources, calling, refresh and polling, space matching, states, checks, sections, shared calls, busy retry, re-queue, expand, go to space and copy passed.");
+// Marking someone else's PR reviewed: it rests until the source reports a change.
+const theirs = { ...pr, id: "50", byMe: false, author: "Pat Lee", threads: null, title: "Theirs", createdAt: "2026-01-01T00:00:00Z", changedAt: "2026-01-02T00:00:00Z" };
+assert.equal(markOf(theirs, {}), null);
+assert.equal(markOf(theirs, { 50: Date.parse("2026-01-03T00:00:00Z") }), "reviewed");
+assert.equal(markOf(theirs, { 50: Date.parse("2026-01-01T12:00:00Z") }), "updated", "changed after the mark");
+assert.equal(markOf({ ...theirs, changedAt: undefined }, { 50: 1 }), "reviewed", "a source that can't tell keeps the mark");
+assert.equal(markOf({ ...theirs, byMe: true }, { 50: 1 }), null, "your own PRs can't be marked");
+assert.equal(stateOf(theirs, false, "reviewed").label, "Reviewed");
+assert.equal(stateOf(theirs, false, "updated").label, "Updated");
+assert.equal(stateOf({ ...theirs, threads: { total: 1, active: 1, mine: { waiting: 0, replied: 1 } } }, false, "reviewed").label,
+  "Replied", "an answer to you still shows");
+assert.equal(stateOf(theirs, true, "reviewed").label, stateOf(theirs, true).label, "a mark never touches your own PR");
+
+store.delete("reviewed");
+const marking = new PullRequests();
+marking.init({}, cx); await settle();
+marking.marks = {};
+const later = { ...theirs, changedAt: new Date(Date.now() + 60000).toISOString() };
+marking.markReviewed(later, cx);
+assert.equal(markOf(later, marking.marks), "reviewed", "a source clock ahead of this one doesn't read as updated");
+assert.ok(JSON.parse(store.get("reviewed"))["50"] >= Date.parse(later.changedAt), "marks are saved");
+const reopened = new PullRequests();
+reopened.init({}, cx); await settle();
+assert.equal(markOf(later, reopened.marks), "reviewed", "marks come back on reopen");
+marking.unmark(later, cx);
+assert.equal(markOf(later, marking.marks), null);
+assert.equal(store.get("reviewed"), "{}");
+
+// The section: reviewed rows sink to the bottom and stop counting; updated ones count.
+const newer = { ...theirs, id: "51", title: "Newer", createdAt: "2026-01-05T00:00:00Z", reviewers: [] };
+const section = { id: "s", title: "S", prs: [theirs, newer] };
+const titles = () => rendered.filter(x => x === "Theirs" || x === "Newer").join();
+marking.marks = { 51: Date.now() };
+rendered.length = 0; marking.section({}, section, Date.now(), []);
+assert.equal(titles(), "Theirs,Newer", "the reviewed one is last though it's newer");
+assert.ok(!rendered.includes("#prs-review-dot-s"));
+marking.folded.add("s");
+rendered.length = 0; marking.section({}, section, Date.now(), []);
+assert.ok(rendered.includes("#prs-review-dot-s"), "the unmarked one still needs review");
+marking.marks = { 50: Date.now(), 51: Date.now() };
+rendered.length = 0; marking.section({}, section, Date.now(), []);
+assert.ok(!rendered.includes("#prs-review-dot-s"), "nothing left to review");
+marking.marks = { 50: Date.parse("2026-01-01T12:00:00Z"), 51: Date.now() };
+rendered.length = 0; marking.section({}, section, Date.now(), []);
+assert.ok(rendered.includes("#prs-review-dot-s"), "an updated PR needs review again");
+marking.folded.delete("s");
+
+// The buttons: Mark reviewed, Unmark once marked, both once updated, neither on your own.
+const buttons = (p, marks) => {
+  marking.marks = marks; marking.expanded = `s:${p.id}`;
+  rendered.length = 0; marking.row({}, { ...p, key: `s:${p.id}` }, Date.now(), []);
+  return ["Mark reviewed", "Unmark"].filter(x => rendered.includes(x)).join();
+};
+assert.equal(buttons(theirs, {}), "Mark reviewed");
+assert.equal(buttons(theirs, { 50: Date.now() }), "Unmark");
+assert.equal(buttons(theirs, { 50: 1 }), "Mark reviewed,Unmark");
+assert.equal(buttons({ ...theirs, byMe: true }, {}), "");
+
+// Marks for PRs that are no longer listed are dropped on a fresh list, kept on a stale one.
+marking.saveMarks({ 4110: Date.now(), 999: Date.now() });
+respond = async () => ({ ...sample(["list"]), stale: { error: "x" } });
+marking.refresh(cx, false); await settle();
+assert.ok("999" in marking.marks, "a stale list doesn't drop marks");
+respond = async () => sample(["list"]);
+marking.refresh(cx, false); await settle();
+assert.equal(Object.keys(marking.marks).join(), "4110");
+
+console.log("dotfiles-prs: sources, calling, refresh and polling, space matching, states, checks, sections, shared calls, busy retry, re-queue, expand, go to space, copy, review marks and rendering passed.");

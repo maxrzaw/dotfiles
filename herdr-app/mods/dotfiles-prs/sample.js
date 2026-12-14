@@ -62,7 +62,8 @@ function list() {
         pr({
           id: "4110", repo: "Catalog.Service", title: "Add a search index for product SKUs",
           author: "Jordan Patel", createdAt: ago(3), sourceBranch: "users/jpatel/sku-index",
-          reviewers: [group("Platform Developers")], threads: { total: 1, active: 1 },
+          reviewers: [group("Platform Developers")], threads: { total: 1, active: 1, mine: { waiting: 1, replied: 0 } },
+          changedAt: ago(1),
           checks: [
             check("c7", "Catalog.Service-PR", true, "failed", run(9140)),
             check("c8", "AI review", false, "notRun"),

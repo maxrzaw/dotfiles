@@ -135,8 +135,9 @@ A `PullRequest`:
 | `sourceBranch`, `targetBranch` | string | Branch names without `refs/heads/`. Panels match `sourceBranch` against spaces' branches. |
 | `conflicts` | boolean | Merging into the target would conflict. |
 | `reviewers` | Reviewer[] | |
-| `threads` | `{ total, active }` or null | Comment threads, and those still open. Null when the source can't tell. |
+| `threads` | `{ total, active, mine? }` or null | Comment threads, and those still open. Null when the source can't tell. `mine`, when the source can tell, counts the open threads the signed-in person commented in: `waiting` where their comment is the latest (the author hasn't answered), `replied` where someone answered after them. |
 | `checks` | Check[] | Builds and status gates; empty when there are none. |
+| `changedAt` | ISO 8601, optional | The latest push, or comment by someone other than the signed-in person: what a reviewer would come back for. Panels use it to bring back a PR you marked reviewed. Leave it out when the source can't tell; a mark then stays until it's cleared. |
 
 A `Reviewer`: `name`, `required` (boolean), `group` (a team rather than a
 person), and `vote`: `"approved"`, `"approvedWithSuggestions"`,
