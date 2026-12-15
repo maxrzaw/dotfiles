@@ -22,5 +22,6 @@
   "terminal_scroll_speed": 1,
   "minimum_contrast": 1,
   "appearance": "dark",
-  "theme": "catppuccin-mocha"
+  "theme": "catppuccin-mocha",
+  "telemetry": false
 }
