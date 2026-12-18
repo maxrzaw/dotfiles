@@ -397,6 +397,13 @@
                           "content": {
                             "mod": "dotfiles-work"
                           }
+                        },
+                        {
+                          "id": "todo",
+                          "type": "block",
+                          "content": {
+                            "mod": "dotfiles-todo"
+                          }
                         }
                       ],
                       "active": "files"

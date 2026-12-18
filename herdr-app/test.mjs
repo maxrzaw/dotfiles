@@ -175,9 +175,9 @@ for (const [linked, expected] of [[true, ["mod.open", { name: "dotfiles-task" }]
 }
 taskModLinked = true;
 
-// g and t open the PRs panel and work board in the side stack, or close the one already showing.
+// g, t and o open the PRs panel, work board and to-do list in the side stack, or close the one already showing.
 const panelLayout = (hidden, active) => ({ id: "root", children: [{ id: "panel", hidden, children: [{ id: "panel-body", active, children: [] }] }] });
-for (const [key, child] of [["g", "prs"], ["t", "work"]]) {
+for (const [key, child] of [["g", "prs"], ["t", "work"], ["o", "todo"]]) {
   for (const [hidden, active, expected] of [
     [true, "files", [["close", "prefix-test"], ["layout.select", { stack: "panel-body", child }], ["layout.show", { id: "panel" }]]],
     [false, "files", [["close", "prefix-test"], ["layout.select", { stack: "panel-body", child }], ["layout.show", { id: "panel" }]]],

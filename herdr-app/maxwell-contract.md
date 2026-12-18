@@ -49,6 +49,10 @@ The panel rereads the file on each refresh, so edits apply without a restart.
 <command> requeue <id> <check-id>  → { version, ok: true }            (prs only)
 <command> card <id> [--refresh]    → { version, fetchedAt, card }     (work only)
 <command> move <id> <column-id>    → { version, ok: true }            (work only, later)
+<command> task <id>                → { version, fetchedAt, task }     (tasks only)
+<command> for <ref>...             → { version, fetchedAt, tasks }    (tasks only)
+<command> suggestions              → { version, fetchedAt, suggestions }  (any source, optional)
+<command> add|update|done|…        → { version, ok: true, task }      (tasks only)
 ```
 
 - `info` lists the commands that work. A panel offers an action only if its
@@ -240,3 +244,164 @@ gone from every board. Either may carry `stale`.
 `move <id> <column-id>` (not built yet) moves a card and returns
 `{ version, ok: true }`. It writes to the service, so panels call it only when
 the person asks, and only if `info` lists it.
+
+## Refs
+
+A ref points at one item in any source, so that one source's data can link to
+another's without either knowing the other:
+
+```json
+{ "source": "prs", "id": "1234", "url": "https://…", "title": "Fix retry on timeout" }
+```
+
+| Field | Type | | Meaning |
+|---|---|---|---|
+| `source` | string | required | The source name, as in `sources.json`: `prs`, `work`. `url` is reserved for a plain web page with no source; its `id` is the address. |
+| `id` | string | required | The id that source gives the item, passed back unchanged (`pr <id>`, `card <id>`). Opaque. |
+| `url` | string | | The item's page, as it was when the ref was made. |
+| `title` | string | | What to show for it, as it was when the ref was made. |
+
+- Two refs are the same item when `source` and `id` match. `url` and `title`
+  are for showing and are never compared.
+- On a command line a ref is written `source:id`, split on the first colon, so
+  an id may itself contain colons: `prs:1234`, `url:https://example.com/page`.
+- A ref names the data, not the backend, so a source's ids must be stable and
+  unique across every service it draws on.
+- Whoever holds a ref stores it as is. A client that wants the item's current
+  state asks the item's source.
+
+## The `tasks` payload
+
+A personal task list. Unlike `prs` and `work`, the source owns this data
+instead of mirroring a service, so its writes are ordinary and `fetchedAt` is
+simply when it answered. It is only a store: it keeps tasks and the refs they
+link, and never calls another source. Whatever finds tasks elsewhere is a
+client that calls `add`.
+
+`list` returns:
+
+```json
+{
+  "version": 1,
+  "fetchedAt": "2026-12-18T15:00:00Z",
+  "sections": [
+    { "id": "open", "title": "Open", "empty": "Nothing to do.", "tasks": [Task] },
+    { "id": "snoozed", "title": "Snoozed", "tasks": [Task] },
+    { "id": "closed", "title": "Recently closed", "done": true, "tasks": [Task] }
+  ]
+}
+```
+
+A section has `id` (stable; panels remember folding by it), `title`, `tasks` in
+the order to show them, and optionally `empty` (text for when it has none) and
+`done` (finished work; panels fold it by default). The source decides the
+sections, their order and how long closed tasks stay listed.
+
+A `Task`:
+
+| Field | Type | | Meaning |
+|---|---|---|---|
+| `id` | string | required | Opaque; passed back to every command that names a task. Short enough to show and type. |
+| `title` | string | required | One line. |
+| `state` | string | required | `"open"`, `"done"` or `"dropped"` (closed without being done). |
+| `createdAt`, `updatedAt` | ISO 8601 | required | |
+| `links` | Ref[] | required | The items it is about; empty for a task of its own. Each may carry `linkedAt`. |
+| `notes` | string | | Free text, possibly several lines. |
+| `closedAt` | ISO 8601 | | When it was done or dropped. |
+| `due` | `YYYY-MM-DD` | | A date, without a time. |
+| `snoozedUntil` | ISO 8601 | | Set aside until then. |
+| `via` | string | | Who added it (`"cli"`, `"panel:prs"`, `"agent"`). Shown as is, never interpreted. |
+
+`task <id>` returns `{ version, fetchedAt, task }`, with `task` null when there
+is none. `for <ref>...` returns `{ version, fetchedAt, tasks }`: every task
+linking any of those items, open or closed, so a client can tell which of the
+items it holds already have a task.
+
+The writes all return `{ version, ok: true, task }` with the task as it now
+stands:
+
+```
+<command> add --title <t> [--notes <n>] [--due <date>] [--snooze <when>] [--via <who>]
+              [--link <ref>]... [--link-json <json>]... [--once]
+<command> update <id> [--title <t>] [--notes <n>] [--due <date>] [--snooze <when>]
+                      [--no-notes] [--no-due] [--no-snooze]
+<command> done <id> | drop <id> | reopen <id>
+<command> link <id> <ref> | link <id> --link-json <json> | unlink <id> <ref>
+```
+
+- `--link` takes a ref as `source:id`; `--link-json` takes the whole ref object,
+  so its `url` and `title` are kept. A client making a task from an item it is
+  showing sends `--link-json`.
+- `--once` makes `add` safe to repeat. When a task, open or closed, already
+  links one of the given refs, nothing is added and that task is returned with
+  `existing: true`. A script that turns items into tasks on a timer uses it so
+  a finished task isn't made again.
+- Linking an item a task already links replaces that link's `url` and `title`.
+- `--snooze` takes a date (the start of that day, in the source's time zone)
+  or a full ISO 8601 time.
+
+## Suggestions
+
+Any source may offer `suggestions`: the items it thinks need the person, as
+things that could become tasks. The source decides what needs them, since that
+is company knowledge; a client decides what to do with each, by its `kind`.
+The source of tasks takes no part: a client that keeps a suggestion calls
+`add --link-json <ref> --once` like any other.
+
+`suggestions` returns:
+
+```json
+{
+  "version": 1,
+  "fetchedAt": "2026-12-18T15:00:00Z",
+  "kinds": [
+    { "id": "review", "title": "Waiting on my review" },
+    { "id": "comments", "title": "Comments to resolve on my PRs" }
+  ],
+  "suggestions": [
+    {
+      "ref": { "source": "prs", "id": "1234", "url": "https://…", "title": "Fix retry on timeout" },
+      "kind": "review",
+      "title": "Review: Fix retry on timeout",
+      "reason": "Waiting on your review",
+      "at": "2026-12-18T14:10:00Z"
+    }
+  ]
+}
+```
+
+| Field | Type | | Meaning |
+|---|---|---|---|
+| `kinds` | `[{ id, title }]` | required | Every kind this source can suggest, whether or not any is suggested now, so a client can offer a choice for each. Ids are stable. |
+| `suggestions[].ref` | Ref | required | The item, with its `url` and `title`. |
+| `suggestions[].kind` | string | required | One of `kinds`. |
+| `suggestions[].title` | string | required | A title for the task it would become. |
+| `suggestions[].reason` | string | | Why it needs the person, shown as is. |
+| `suggestions[].at` | ISO 8601 | | When this last changed. A client that set a suggestion aside brings it back when `at` is later. |
+
+- A suggestion is there while its item needs the person and gone once it
+  doesn't. Sources keep no record of what was kept or set aside.
+- An item may be suggested under several kinds. They come most important
+  first, and a client shows the item once.
+- It may carry `stale`, as `list` does.
+
+### What a client does with them: `~/.config/maxwell/todo.json`
+
+One file per machine, beside `sources.json`, written by hand and never tracked
+in dotfiles. It names the sources to ask and what to do with each kind:
+
+```json
+{
+  "prs": { "review": "auto", "comments": "suggest", "*": "off" },
+  "work": {}
+}
+```
+
+| Value | Meaning |
+|---|---|
+| `"auto"` | Keep it as a task without asking. |
+| `"suggest"` | Show it, to be kept or set aside. The default for a kind not listed. |
+| `"off"` | Ignore it. |
+
+`"*"` sets the default for that source's unlisted kinds. A source that isn't
+named is never asked; no file means no suggestions.

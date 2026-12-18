@@ -27,6 +27,7 @@ link_config mods/dotfiles-preview-bridge
 link_config mods/dotfiles-task
 link_config mods/dotfiles-prs
 link_config mods/dotfiles-work
+link_config mods/dotfiles-todo
 link_config mods/dotfiles-tabs
 link_config layouts/dotfiles.json
 link_config AGENTS.local.md

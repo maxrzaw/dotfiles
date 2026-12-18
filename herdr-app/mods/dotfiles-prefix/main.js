@@ -44,6 +44,7 @@ const BINDINGS = [
     { keys: "b", label: "Toggle sidebar", actions: [["b", "layout.toggle", { id: "sidebar" }]] },
     { keys: "g", label: "Toggle PRs panel", actions: [["g", "prefix.prs"]] },
     { keys: "t", label: "Toggle work board", actions: [["t", "prefix.work"]] },
+    { keys: "o", label: "Toggle to-do list", actions: [["o", "prefix.todo"]] },
     { keys: "q", label: "Close window; keep terminals", actions: [["q", "window.close"]] },
   ] },
   { title: "Footer", rows: [
@@ -128,7 +129,7 @@ export default class Prefix extends View {
       });
       return;
     }
-    const sidePanel = { "prefix.prs": "prs", "prefix.work": "work" }[command];
+    const sidePanel = { "prefix.prs": "prs", "prefix.work": "work", "prefix.todo": "todo" }[command];
     if (sidePanel) {
       // Same as the tab bar's panel buttons: close it if showing, else select and show it.
       const panel = findNode(layout(), "panel"), body = findNode(layout(), "panel-body");

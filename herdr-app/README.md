@@ -84,6 +84,8 @@ node ~/dotfiles/herdr-app/test-preview-bridge.mjs
 node ~/dotfiles/herdr-app/test-task.mjs
 node ~/dotfiles/herdr-app/test-prs.mjs
 node ~/dotfiles/herdr-app/test-work.mjs
+node ~/dotfiles/herdr-app/test-todo.mjs
+node --test ~/dotfiles/maxwell-tasks/test.mjs
 node ~/dotfiles/herdr-app/test-maxwell-contract.mjs
 node ~/dotfiles/herdr-app/test-maxwell-contract.mjs work
 nvim --headless -u NONE -l nvim/tests/herdr-preview.lua
@@ -267,7 +269,47 @@ required; the panel leaves out whatever else a source doesn't send.
   `sources.json` points `work` at the fictional sample.
 
 Mods can't import each other's files, so each Maxwell panel keeps an identical
-copy of `source.js`; `test-work.mjs` fails if they differ.
+copy of `source.js`; `test-work.mjs` and `test-todo.mjs` fail if they differ.
+
+## To-do panel
+
+`dotfiles-todo` is a task list for the side panel (stack child `todo`): click
+**To-do** in the tab bar or press prefix `o`. It reads and changes the Maxwell
+source named `tasks` (`maxwell-contract.md` has the payload). The source here
+is [`../maxwell-tasks/`](../maxwell-tasks/README.md), a plain store: it keeps
+tasks and their links to items in other sources, and knows nothing about where
+a task came from. The panel is called To-do because "task" already names the
+task-space wizard.
+
+- The box at the top adds a task: type a title and press Enter.
+- Sections come from the source: Open, Snoozed and Recently closed, the last
+  folded at first. A folded section shows a dot when a task in it is overdue.
+- A row has a circle that marks the task done, its title, and a chip for its
+  due date: red when overdue, amber for today. A task's links sit under the
+  title and open in the browser.
+- Click a row to change it: edit the title or notes and press Enter (or
+  **Save**), set the due date or snooze it until tomorrow or Monday, or
+  **Drop** it. A closed task has **Reopen**. Notes of several lines are shown
+  but not edited here.
+- It asks the source when it opens and every minute while showing, so a task
+  added by another client turns up. A change that fails says so in a banner
+  and leaves the list as it was.
+- **Suggested** lists what other sources say needs me, for sources that have a
+  `suggestions` command (`maxwell-contract.md`, "Suggestions"). **Save** keeps
+  one as a task linked to its item; **Dismiss** sets it aside until the source
+  reports something newer for it. An item that already has a task, open or
+  closed, is never suggested.
+- `~/.config/maxwell/todo.json` names the sources to ask and what to do with
+  each kind of suggestion: `"auto"` keeps it as a task without asking,
+  `"suggest"` lists it (the default), `"off"` ignores it. Without the file
+  nothing is asked. Automatic kinds are kept while the panel is showing, when
+  it opens and every five minutes; ↻ asks at once.
+- A task kept from a suggestion shows **Cleared** once its source stops
+  suggesting the item (the PR was approved, the card moved). It stays until I
+  tick it.
+- Set up with a `tasks` entry in `~/.config/maxwell/sources.json`; without one
+  the panel shows how. `"command": "sample"` gives fictional tasks that can be
+  changed until the app restarts.
 
 ## Moving from a remote machine's TUI
 

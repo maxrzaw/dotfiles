@@ -10,7 +10,9 @@ const TAB_HEIGHT = 35;
 // Personal panels beside the shipped Files and Changes, each offered while
 // ~/.config/maxwell/sources.json has an entry for its source. The file is
 // reread every SOURCES_MS; until the first read, every panel is offered.
-const EXTRA_PANELS = ["prs", "work"];
+const EXTRA_PANELS = ["prs", "work", "todo"];
+// The source a panel reads, where it isn't named after it.
+const PANEL_SOURCES = { todo: "tasks" };
 const SOURCES_MS = 60000;
 
 async function configuredPanels() {
@@ -18,7 +20,7 @@ async function configuredPanels() {
   if (text === null) return [];
   try {
     const sources = JSON.parse(text);
-    return EXTRA_PANELS.filter(name => sources?.[name] !== undefined);
+    return EXTRA_PANELS.filter(name => sources?.[PANEL_SOURCES[name] ?? name] !== undefined);
   } catch {
     // Malformed: keep the buttons so the panel can show what's wrong.
     return EXTRA_PANELS;
@@ -212,8 +214,8 @@ export default class Tabs extends View {
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + (enabled.includes("prs") ? 60 : 0) + (enabled.includes("work") ? 66 : 0);
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes" || panel === "prs" || panel === "work").length * 32;
+    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + (enabled.includes("prs") ? 60 : 0) + (enabled.includes("work") ? 66 : 0) + (enabled.includes("todo") ? 70 : 0);
+    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes" || panel === "prs" || panel === "work" || panel === "todo").length * 32;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -305,6 +307,7 @@ export default class Tabs extends View {
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(panelIcons && enabled.includes("prs"), el => el.child(panelButton("prs", "PRs", "mods/dotfiles-prs/git-pull-request.svg")))
         .when(panelIcons && enabled.includes("work"), el => el.child(panelButton("work", "Work", "mods/dotfiles-work/kanban.svg")))
+        .when(panelIcons && enabled.includes("todo"), el => el.child(panelButton("todo", "To-do", "mods/dotfiles-todo/list-todo.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
