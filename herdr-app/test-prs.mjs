@@ -409,6 +409,32 @@ rendered.length = 0; marking.section({}, section, Date.now(), []);
 assert.ok(rendered.includes("#prs-review-dot-s"), "an updated PR needs review again");
 marking.folded.delete("s");
 
+// Your vote marks someone else's PR reviewed, until it changes after the vote.
+const voted = (vote, at = "2026-01-03T00:00:00Z") => ({ ...theirs, myVote: { vote, at } });
+for (const vote of ["approved", "approvedWithSuggestions", "waitingForAuthor", "rejected"])
+  assert.equal(markOf(voted(vote), {}), "reviewed", vote);
+assert.equal(markOf(voted("none"), {}), null, "no vote, no mark");
+assert.equal(markOf(voted("approved", "2026-01-01T12:00:00Z"), {}), "updated", "changed after the vote");
+assert.equal(markOf({ ...voted("approved"), myVote: { vote: "approved" } }, {}), null, "a vote with no time doesn't count");
+assert.equal(markOf({ ...voted("approved"), byMe: true }, {}), null, "votes on your own PRs don't count");
+assert.equal(markOf(voted("approved", "2026-01-01T12:00:00Z"), { 50: Date.parse("2026-01-03T00:00:00Z") }), "reviewed",
+  "a later mark covers the change");
+assert.equal(markOf(voted("approved"), {}, { 50: Date.parse("2026-01-04T00:00:00Z") }), null, "cleared after the vote");
+assert.equal(markOf(voted("approved"), {}, { 50: Date.parse("2026-01-02T12:00:00Z") }), "reviewed", "voted again after clearing");
+
+store.delete("unmarked");
+marking.marks = {}; marking.cleared = {};
+const approvedNow = voted("approved", new Date(Date.now() + 60000).toISOString());
+assert.equal(marking.markOf(approvedNow), "reviewed");
+marking.unmark(approvedNow, cx);
+assert.equal(marking.markOf(approvedNow), null, "Unmark sets the vote aside, even from a clock behind the source's");
+assert.ok("50" in JSON.parse(store.get("unmarked")), "cleared votes are saved");
+marking.unmark(theirs, cx);
+assert.ok("50" in marking.cleared, "unmarking without a vote leaves the cleared time alone");
+marking.saveCleared({});
+marking.unmark(theirs, cx);
+assert.equal(store.get("unmarked"), "{}", "no vote, nothing set aside");
+
 // The buttons: Mark reviewed, Unmark once marked, both once updated, neither on your own.
 const buttons = (p, marks) => {
   marking.marks = marks; marking.expanded = `s:${p.id}`;
@@ -422,11 +448,13 @@ assert.equal(buttons({ ...theirs, byMe: true }, {}), "");
 
 // Marks for PRs that are no longer listed are dropped on a fresh list, kept on a stale one.
 marking.saveMarks({ 4110: Date.now(), 999: Date.now() });
+marking.saveCleared({ 4095: Date.now(), 998: Date.now() });
 respond = async () => ({ ...sample(["list"]), stale: { error: "x" } });
 marking.refresh(cx, false); await settle();
 assert.ok("999" in marking.marks, "a stale list doesn't drop marks");
 respond = async () => sample(["list"]);
 marking.refresh(cx, false); await settle();
 assert.equal(Object.keys(marking.marks).join(), "4110");
+assert.equal(Object.keys(marking.cleared).join(), "4095", "and so are cleared votes");
 
-console.log("dotfiles-prs: sources, calling, refresh and polling, space matching, states, checks, sections, shared calls, busy retry, re-queue, expand, go to space, copy, review marks and rendering passed.");
+console.log("dotfiles-prs: sources, calling, refresh and polling, space matching, states, checks, sections, shared calls, busy retry, re-queue, expand, go to space, copy, review marks, votes and rendering passed.");

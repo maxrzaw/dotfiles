@@ -75,19 +75,28 @@ function age(iso, now) {
   return { text: `${Math.floor(days / 30)}mo`, days };
 }
 
-// Your "reviewed" marks on others' PRs: id → when marked (ms), kept on this machine.
-function loadMarks() {
+// Per-PR times (ms) kept on this machine: "reviewed" holds your marks on others'
+// PRs, "unmarked" when you cleared one that your vote had marked.
+function loadTimes(key) {
   try {
-    const marks = JSON.parse(localStorage.getItem("reviewed") ?? "{}");
-    return marks && typeof marks === "object" && !Array.isArray(marks) ? marks : {};
+    const times = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return times && typeof times === "object" && !Array.isArray(times) ? times : {};
   } catch { return {}; }
 }
 
-// "reviewed" until the source says the PR changed after the mark, then "updated".
+// Votes that say you've reviewed: anything but "none".
+const SIGNALS = new Set(["approved", "approvedWithSuggestions", "waitingForAuthor", "rejected"]);
+const votedAt = pr => SIGNALS.has(pr.myVote?.vote) ? Date.parse(pr.myVote.at ?? "") : NaN;
+
+// "reviewed" until the source says the PR changed after your latest mark or
+// vote, then "updated". A vote counts unless you cleared it after casting it.
 // A source that sends no changedAt keeps a mark until it's cleared.
-function markOf(pr, marks) {
-  const at = pr.byMe ? undefined : marks?.[pr.id];
-  if (typeof at !== "number") return null;
+function markOf(pr, marks, cleared = {}) {
+  if (pr.byMe) return null;
+  const marked = typeof marks?.[pr.id] === "number" ? marks[pr.id] : -Infinity;
+  const voted = votedAt(pr);
+  const at = Math.max(marked, voted > (cleared?.[pr.id] ?? -Infinity) ? voted : -Infinity);
+  if (at === -Infinity) return null;
   return Date.parse(pr.changedAt ?? "") > at ? "updated" : "reviewed";
 }
 
@@ -194,7 +203,7 @@ function loadLast() {
 const allPrs = data => data.sections.flatMap(s => s.prs);
 const hasRunning = data => allPrs(data).some(pr => pr.checks?.some(c => c.state === "running"));
 // Whether a PR's state calls for action depends on whose PR it is.
-const needsAction = (pr, marks) => (pr.byMe ? NEEDS_ME : NEEDS_TEAM).has(stateOf(pr, pr.byMe, markOf(pr, marks)).key);
+const needsAction = (pr, mark) => (pr.byMe ? NEEDS_ME : NEEDS_TEAM).has(stateOf(pr, pr.byMe, mark).key);
 
 // Shared by every instance of the panel: Herdr can mount the block again (a
 // restart, a space switch) while an earlier call is still running, and the
@@ -240,7 +249,8 @@ export default class PullRequests extends View {
     try { this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]")); }
     catch { this.folded = new Set(); }
     this.data = loadLast();
-    this.marks = loadMarks();
+    this.marks = loadTimes("reviewed");
+    this.cleared = loadTimes("unmarked");
     this.problem = null;
     this.sample = false;
     this.loading = false;
@@ -305,10 +315,17 @@ export default class PullRequests extends View {
     cx.notify();
   }
 
+  // Clearing also sets aside the vote cast so far; a later vote marks it again.
   unmark(pr, cx) {
     const { [pr.id]: _gone, ...rest } = this.marks;
     this.saveMarks(rest);
+    const voted = votedAt(pr);
+    if (Number.isFinite(voted)) this.saveCleared({ ...this.cleared, [pr.id]: Math.max(Date.now(), voted) });
     cx.notify();
+  }
+
+  markOf(pr) {
+    return markOf(pr, this.marks, this.cleared);
   }
 
   saveMarks(marks) {
@@ -316,11 +333,18 @@ export default class PullRequests extends View {
     localStorage.setItem("reviewed", JSON.stringify(marks));
   }
 
+  saveCleared(cleared) {
+    this.cleared = cleared;
+    localStorage.setItem("unmarked", JSON.stringify(cleared));
+  }
+
   // Marks for PRs no longer listed (merged, abandoned) are dropped.
   forgetClosed(body) {
     const listed = new Set(allPrs(body).map(pr => pr.id));
-    const kept = Object.fromEntries(Object.entries(this.marks).filter(([id]) => listed.has(id)));
-    if (Object.keys(kept).length !== Object.keys(this.marks).length) this.saveMarks(kept);
+    const keep = times => Object.fromEntries(Object.entries(times).filter(([id]) => listed.has(id)));
+    const marks = keep(this.marks), cleared = keep(this.cleared);
+    if (Object.keys(marks).length !== Object.keys(this.marks).length) this.saveMarks(marks);
+    if (Object.keys(cleared).length !== Object.keys(this.cleared).length) this.saveCleared(cleared);
   }
 
   toggleSection(id, cx) {
@@ -570,7 +594,7 @@ export default class PullRequests extends View {
 
   row(t, pr, now, all) {
     const mine = pr.byMe;
-    const mark = markOf(pr, this.marks);
+    const mark = this.markOf(pr);
     const state = stateOf(pr, mine, mark);
     const builds = buildsOf(pr);
     const space = spaceFor(pr, all);
@@ -602,7 +626,7 @@ export default class PullRequests extends View {
     const open = !this.folded.has(id);
     // Review and builds each get their own dot, so a red one always means a failing build.
     // The review dot takes my color when one of my own PRs needs me.
-    const attention = list.filter(pr => needsAction(pr, this.marks));
+    const attention = list.filter(pr => needsAction(pr, this.markOf(pr)));
     const forMe = attention.some(pr => pr.byMe);
     const failing = list.some(pr => buildsOf(pr)?.key === "failed");
     const header = h_flex().id(`prs-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center()
@@ -618,8 +642,8 @@ export default class PullRequests extends View {
       .child(svg(`${CHROME}chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim));
     if (!open) return [header];
     if (!list.length) return [header, div().px(25).py(4).text_size(12).text_color(t.dim).child(empty ?? "Nothing here.")];
-    // Newest first, with the ones you marked reviewed (and unchanged since) at the bottom.
-    const resting = pr => Number(markOf(pr, this.marks) === "reviewed");
+    // Newest first, with the ones you reviewed (and unchanged since) at the bottom.
+    const resting = pr => Number(this.markOf(pr) === "reviewed");
     const sorted = [...list].sort((a, b) => resting(a) - resting(b) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const rows = sorted.map(pr => this.row(t, { ...pr, key: `${id}:${pr.id}` }, now, all));
     const more = truncated ? [div().px(25).py(4).text_size(11.5).text_color(t.dim).child("More matched than the source returns.")] : [];

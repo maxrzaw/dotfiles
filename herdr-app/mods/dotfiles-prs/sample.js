@@ -72,8 +72,8 @@ function list() {
         pr({
           id: "4095", repo: "Storefront.UI", title: "Replace the date picker with the shared component",
           author: "Avery Chen", createdAt: ago(28), sourceBranch: "users/achen/shared-date-picker",
-          reviewers: [group("Platform Developers"), person("Sam Okafor", "waitingForAuthor")],
-          threads: { total: 4, active: 2 },
+          reviewers: [group("Platform Developers"), person("Sam Okafor", "waitingForAuthor"), person(ME, "approvedWithSuggestions")],
+          threads: { total: 4, active: 2 }, myVote: { vote: "approvedWithSuggestions", at: ago(6) }, changedAt: ago(20),
           checks: [check("c9", "Storefront.UI-PR", true, "passed", run(9101))],
         }),
         pr({
@@ -88,8 +88,8 @@ function list() {
         pr({
           id: "3954", repo: "Billing.Service", title: "Drop the unused tax columns",
           author: "Riley Novak", createdAt: ago(24 * 18), sourceBranch: "users/rnovak/drop-tax-columns",
-          reviewers: [group("Platform Developers"), group("DB Approvers", "rejected")],
-          threads: { total: 6, active: 2 },
+          reviewers: [group("Platform Developers"), group("DB Approvers", "rejected"), person(ME, "waitingForAuthor")],
+          threads: { total: 6, active: 2 }, myVote: { vote: "waitingForAuthor", at: ago(24 * 2) }, changedAt: ago(5),
           checks: [check("c12", "Migrations-PR", true, "passed", run(8870))],
         }),
   ];

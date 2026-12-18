@@ -70,6 +70,10 @@ function checkPr(p, where) {
     assert.ok(isIso(p.changedAt), `${at}: changedAt`);
     assert.ok(Date.parse(p.changedAt) >= Date.parse(p.createdAt), `${at}: changedAt is not before createdAt`);
   }
+  if (p.myVote != null) {
+    assert.ok(VOTES.includes(p.myVote.vote) && isIso(p.myVote.at), `${at}: myVote`);
+    assert.ok(Date.parse(p.myVote.at) >= Date.parse(p.createdAt), `${at}: myVote is not before createdAt`);
+  }
   assert.equal(typeof p.draft, "boolean", `${at}: draft`);
   assert.equal(typeof p.byMe, "boolean", `${at}: byMe`);
   assert.equal(typeof p.conflicts, "boolean", `${at}: conflicts`);
