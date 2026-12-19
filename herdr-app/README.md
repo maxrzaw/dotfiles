@@ -296,14 +296,25 @@ task-space wizard.
   and leaves the list as it was.
 - **Suggested** lists what other sources say needs me, for sources that have a
   `suggestions` command (`maxwell-contract.md`, "Suggestions"). **Save** keeps
-  one as a task linked to its item; **Dismiss** sets it aside until the source
-  reports something newer for it. An item that already has a task, open or
-  closed, is never suggested.
+  one as a task linked to its item. **Dismiss** asks why (type a reason and
+  press Enter, or pick one, or **No reason**) and sets it aside until the
+  source reports something newer for it. An item that already has a task, open
+  or closed, is never suggested.
+- Every suggestion saved, dismissed or kept automatically is added to
+  `~/.local/share/maxwell/decisions-YYYY-MM.jsonl` on this machine, one JSON
+  object per line: when, `action` (`saved`, `dismissed`, `auto`), `why`, the
+  source, kind and rule, the item's ref, and the suggestion's title and reason
+  as shown. It is there to tune what the sources suggest. It holds the same
+  text the suggestions do, Slack messages included, so it stays out of any
+  repository. A month's file past 1 MiB continues in `.2` and `.3`.
 - `~/.config/maxwell/todo.json` names the sources to ask and what to do with
   each kind of suggestion: `"auto"` keeps it as a task without asking,
   `"suggest"` lists it (the default), `"off"` ignores it. Without the file
   nothing is asked. Automatic kinds are kept while the panel is showing, when
   it opens and every five minutes; ↻ asks at once.
+- A source that fails, or answers from its cache because it couldn't fetch
+  (Slack's sign-in lasts about four hours), is named in a line under the
+  suggestions; the others still show.
 - A task kept from a suggestion shows **Cleared** once its source stops
   suggesting the item (the PR was approved, the card moved). It stays until I
   tick it.

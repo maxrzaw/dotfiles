@@ -41,6 +41,7 @@ class FakeInput {
   value() { return this.text; }
   set_value(text) { this.text = text; }
   on(event, fn) { this.handlers[event] = fn; }
+  focus() {}
   submit(cx) { this.handlers.submit?.({}, cx); }
 }
 
@@ -51,15 +52,29 @@ let entry = { command: "sample", on: null };
 let rulesText = "{}";
 // What each other source answers to `suggestions`, or { fail } to throw.
 let offered = {};
+// The decision log's files by path, and how many writes to refuse as stale first.
+const logs = new Map();
+let staleWrites = 0;
+let logBroken = false;
+const logged = () => [...logs.values()].join("").split("\n").filter(Boolean).map(l => JSON.parse(l));
 let respond = async (_e, args) => sample(args);
 const store = new Map();
-const { Todo, isTaskList, localDay, nextMonday, dueLabel, wakeLabel, ruleFor, plan, keepArgs, isSuggestions } = vm.runInNewContext(
-  `${script("./mods/dotfiles-todo/main.js")}\n({ Todo, isTaskList, localDay, nextMonday, dueLabel, wakeLabel, ruleFor, plan, keepArgs, isSuggestions })`, {
+const { Todo, isTaskList, localDay, nextMonday, dueLabel, wakeLabel, ruleFor, plan, keepArgs, isSuggestions, decision } = vm.runInNewContext(
+  `${script("./mods/dotfiles-todo/main.js")}\n({ Todo, isTaskList, localDay, nextMonday, dueLabel, wakeLabel, ruleFor, plan, keepArgs, isSuggestions, decision })`, {
     home: () => "/home/me",
     readTextFile: async path => {
+      if (path.includes("/decisions-")) return logs.get(path) ?? null;
       assert.equal(path, "/home/me/.config/maxwell/todo.json");
       if (rulesText === null) throw new Error("no such file");
       return rulesText;
+    },
+    writeTextFile: async (path, text, expected) => {
+      assert.match(path, /^\/home\/me\/\.local\/share\/maxwell\/decisions-\d{4}-\d{2}(\.\d)?\.jsonl$/);
+      if (logBroken) throw new Error("no such folder");
+      if (staleWrites > 0) { staleWrites--; throw new Error("stale snapshot"); }
+      assert.equal(expected, logs.get(path) ?? null, "written against what was read");
+      logs.set(path, text);
+      return null;
     },
     sampleSuggestions,
     View: class {},
@@ -297,6 +312,7 @@ try {
   same(live.data.sections[0].tasks[0].links.map(l => [l.source, l.id, l.title]), [["prs", "10", "PR 10"]]);
   same(live.suggestions().map(x => x.ref.id), ["11"]);
   same(live.suggestErrors, ["work: Not signed in to Azure: run az login"], "a failing source doesn't hide the others");
+  same(logged().map(d => [d.action, d.source, d.kind, d.rule, d.ref.id]), [["auto", "prs", "review", "auto", "10"]], "automatic keeps are logged");
 
   // Asking again adds nothing: the item has a task now.
   calls.length = 0;
@@ -309,6 +325,9 @@ try {
   same(titles(live, "open").sort(), ["comments: PR 11", "review: PR 10"]);
   assert.equal(live.data.sections[0].tasks.find(t => t.title === "comments: PR 11").via, "suggested:prs/comments");
   same(live.suggestions(), []);
+  same(logged().at(-1), { at: logged().at(-1).at, action: "saved", source: "prs", kind: "comments", rule: "suggest",
+    ref: { source: "prs", id: "11", url: "https://example.com/11", title: "PR 11" }, title: "comments: PR 11",
+    reason: "2 comments to resolve", suggestedAt: "2026-12-18T10:00:00Z" }, "what was saved is logged whole");
 
   // Finishing the task doesn't bring the suggestion back, even while the source still offers it.
   const ten = live.data.sections[0].tasks.find(t => t.title === "review: PR 10");
@@ -329,15 +348,52 @@ try {
 
   // Dismiss sets an item aside until the source reports something newer.
   same(live.suggestions().map(x => x.ref.id), ["12"]);
-  live.dismiss(live.suggestions()[0], cx);
+  // Dismiss asks why first: typing a reason and pressing Enter sets it aside and logs it.
+  live.askWhy(live.suggestions()[0], cx);
+  assert.equal(live.dismissing.key, "prs:12");
+  live.render();
+  assert.ok(rendered.includes("Already handled") && rendered.includes("No reason"));
+  same(live.suggestions().map(x => x.ref.id), ["12"], "still listed until a reason is given");
+  live.dismissing.input.set_value("  it was only a typo fix ");
+  staleWrites = 2;
+  live.dismissing.input.submit(cx); await settle();
   same(live.suggestions(), []);
+  assert.equal(live.dismissing, null);
+  same([logged().at(-1).action, logged().at(-1).why, logged().at(-1).ref.id], ["dismissed", "it was only a typo fix", "12"], "logged despite two refused writes");
+  assert.equal(live.logError, null);
+  assert.equal(logged().length, 3);
+  assert.equal(logs.size, 1, "one file for the month");
   assert.equal(JSON.parse(store.get("dismissed"))["prs:12"], "2026-12-18T10:00:00Z");
   offered.prs = { ...offered.prs, suggestions: [sug("12", "comments", { at: "2026-12-18T12:00:00Z" })] };
   live.suggestAt = 0; live.refresh(cx); await settle();
   same(live.suggestions().map(x => x.ref.id), ["12"], "newer activity brings it back");
+  // A quick reason, no reason, and asking twice to cancel.
+  live.askWhy(live.suggestions()[0], cx); live.askWhy(live.suggestions()[0], cx);
+  assert.equal(live.dismissing, null, "Dismiss again closes the question");
+  live.dismiss(live.suggestions()[0], cx, "Not for me"); await settle();
+  assert.equal(logged().at(-1).why, "Not for me");
+  delete live.dismissed["prs:12"];
+  live.dismiss(live.suggestions()[0], cx); await settle();
+  assert.equal("why" in logged().at(-1), false, "no reason is fine");
+  // A log that can't be written says so, and the item is still set aside.
+  delete live.dismissed["prs:12"];
+  logBroken = true;
+  live.dismiss(live.suggestions()[0], cx, "x"); await settle();
+  assert.match(live.logError, /Couldn't write .*decisions-.*no such folder/);
+  same(live.suggestions(), []);
+  live.render();
+  assert.ok(rendered.includes("The decision wasn't logged"));
+  logBroken = false; live.logError = null;
+  delete live.dismissed["prs:12"];
   live.render();
   assert.ok(rendered.includes("Suggested") && rendered.includes("Save") && rendered.includes("Dismiss") && rendered.includes("Cleared"));
   assert.ok(rendered.includes("work: Not signed in to Azure: run az login"));
+
+  // A source answering from its cache still suggests, and says why it is out of date.
+  offered.prs = { ...offered.prs, stale: { error: "Not signed in to Slack" } };
+  live.suggestAt = 0; live.refresh(cx); await settle();
+  same(live.suggestions().map(x => x.ref.id), ["12"]);
+  assert.ok(live.suggestErrors.includes("prs: Not signed in to Slack"));
 
   // No rules file: nothing is asked. A broken one says so.
   rulesText = null; calls.length = 0;

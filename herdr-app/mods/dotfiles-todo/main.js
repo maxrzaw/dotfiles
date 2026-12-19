@@ -4,7 +4,7 @@
 // the person's changes back.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { checking, home, layout, readTextFile, settings, theme, window } from "herdr";
+import { checking, home, layout, readTextFile, settings, theme, window, writeTextFile } from "herdr";
 import { SourceError, call, readEntry, sourcesPath } from "./source.js";
 import { sample, sampleSuggestions } from "./sample.js";
 
@@ -66,6 +66,42 @@ export function plan(rules, source, suggestions) {
     else if (rule === "auto") seen.rule = "auto";
   }
   return [...byItem.values()];
+}
+
+// Every suggestion kept or set aside is noted here, one JSON object per line, to
+// tune what the sources suggest. A file per month keeps each under the 1 MiB a
+// mod can read; a month that outgrows it continues in a second and third part.
+const LOG_PARTS = ["", ".2", ".3"];
+export const logPath = (month, part = "") => `${home()}/.local/share/maxwell/decisions-${month}${part}.jsonl`;
+// Reasons offered for setting a suggestion aside, beside typing one.
+const WHY = ["Already handled", "No reply needed", "Not for me", "Not now"];
+
+/** What is noted about one decision: "saved", "auto" or "dismissed", with `why` when given. */
+export function decision(action, s, now, why) {
+  return {
+    at: new Date(now).toISOString(), action, ...(why ? { why } : {}),
+    source: s.ref.source, kind: s.kind, rule: s.rule,
+    ref: s.ref, title: s.title, ...(s.reason ? { reason: s.reason } : {}), ...(s.at ? { suggestedAt: s.at } : {}),
+  };
+}
+
+/** Adds a line to this month's log. The write is refused if the file changed meanwhile, so it is read again. */
+async function note(entry) {
+  const line = `${JSON.stringify(entry)}\n`;
+  let last;
+  for (const part of LOG_PARTS) {
+    const path = logPath(localDay(Date.parse(entry.at)).slice(0, 7), part);
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const text = await readTextFile(path);
+        await writeTextFile(path, (text ?? "") + line, text ?? null);
+        return;
+      } catch (e) {
+        last = e;
+      }
+    }
+  }
+  throw new Error(`Couldn't write ${logPath(entry.at.slice(0, 7))}: ${last?.message ?? last}`);
 }
 
 /** The `add` that keeps a suggestion as a task; `how` is "auto" or "suggested". */
@@ -143,6 +179,7 @@ const PROBLEMS = {
   version: { title: "Incompatible source", tone: "blocked" },
   invalid: { title: "Bad source setup", tone: "blocked" },
   write: { title: "That change wasn't saved", tone: "blocked" },
+  log: { title: "The decision wasn't logged", tone: "ansi3" },
 };
 
 function loadJson(key, fallback) {
@@ -177,6 +214,9 @@ export default class Todo extends View {
     // What the asked sources still suggest, to mark kept tasks whose item no longer needs the person.
     this.live = { asked: new Set(), keys: new Set() };
     this.dismissed = loadJson("dismissed", {});
+    // The suggestion being set aside, with the box for why: { key, input }.
+    this.dismissing = null;
+    this.logError = null;
     if (checking()) return;
     this.adding = InputState.new({ value: "", placeholder: "Add a task…" });
     this.adding.on("submit", (_e, cx) => this.add(cx));
@@ -247,6 +287,8 @@ export default class Todo extends View {
             live.asked.add(name);
             for (const s of body.suggestions) live.keys.add(refKey(s.ref));
             found.push(...plan(rules, name, body.suggestions));
+            // Older suggestions are still shown; say why they may be out of date.
+            if (typeof body.stale?.error === "string") errors.push(`${name}: ${body.stale.error}`);
           } catch (e) {
             errors.push(`${name}: ${e?.message ?? e}`);
           }
@@ -261,6 +303,7 @@ export default class Todo extends View {
         for (const s of fresh.filter(s => s.rule === "auto")) {
           await ask(tasks, keepArgs(s, "auto"));
           kept = true;
+          await note(decision("auto", s, Date.now())).catch(e => { this.logError = e.message; });
         }
         this.suggested = fresh.filter(s => s.rule === "suggest");
         this.live = live;
@@ -285,16 +328,45 @@ export default class Todo extends View {
     });
   }
 
+  log(cx, action, s, why) {
+    cx.spawn(async cx => {
+      try {
+        await note(decision(action, s, Date.now(), why));
+        this.logError = null;
+      } catch (e) {
+        this.logError = e.message;
+      }
+      cx.notify();
+    });
+  }
+
   keep(s, cx) {
     if (this.saving) return;
     this.suggested = this.suggested.filter(x => x !== s);
+    this.dismissing = null;
     this.write(cx, keepArgs(s, "suggested"));
+    this.log(cx, "saved", s);
+  }
+
+  // Dismiss first asks why: a box to type in and a few common answers.
+  askWhy(s, cx) {
+    const key = refKey(s.ref);
+    if (this.dismissing?.key === key) this.dismissing = null;
+    else {
+      const input = InputState.new({ value: "", placeholder: "Why? Enter to dismiss" });
+      input.on("submit", (_e, cx) => this.dismiss(s, cx, input.value()));
+      this.dismissing = { key, input };
+      input.focus?.();
+    }
+    cx.notify();
   }
 
   // Set aside until the source reports something newer for the item.
-  dismiss(s, cx) {
+  dismiss(s, cx, why = "") {
     this.dismissed[refKey(s.ref)] = s.at ?? "9999";
     localStorage.setItem("dismissed", JSON.stringify(this.dismissed));
+    this.dismissing = null;
+    this.log(cx, "dismissed", s, why.trim());
     cx.notify();
   }
 
@@ -406,7 +478,8 @@ export default class Todo extends View {
   }
 
   banner(t) {
-    const p = this.writeError ? { kind: "write", message: this.writeError } : this.problem;
+    const p = this.writeError ? { kind: "write", message: this.writeError }
+      : this.problem ?? (this.logError ? { kind: "log", message: this.logError } : null);
     const look = p && PROBLEMS[p.kind];
     if (!look) return null;
     const color = t[look.tone] ?? t.blocked;
@@ -519,6 +592,7 @@ export default class Todo extends View {
 
   // An item another source says needs the person: keep it as a task or set it aside.
   suggestion(t, s, i) {
+    const asking = this.dismissing?.key === refKey(s.ref);
     return v_flex().id(`todo-suggestion-${i}`).flex_none().px(8).py(6).gap(4).rounded(7)
       .hover(el => el.bg(t.hover))
       .when(Boolean(s.ref.url), el => el.cursor_pointer().on_click((_e, cx) => cx.open_url(s.ref.url)))
@@ -530,7 +604,13 @@ export default class Todo extends View {
       .child(h_flex().pl(25).gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(s.reason ?? s.ref.source))
         .child(this.action(t, `todo-keep-${i}`, "Save", cx => this.keep(s, cx)))
-        .child(this.action(t, `todo-dismiss-${i}`, "Dismiss", cx => this.dismiss(s, cx))));
+        .child(this.action(t, `todo-dismiss-${i}`, "Dismiss", cx => this.askWhy(s, cx), asking)))
+      .when(asking, el => el.child(v_flex().id(`todo-why-${i}`).pl(25).pt(2).gap(5).cursor_default()
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(this.input(t, this.dismissing.input))
+        .child(h_flex().gap(5).flex_wrap()
+          .children(WHY.map((why, n) => this.action(t, `todo-why-${i}-${n}`, why, cx => this.dismiss(s, cx, why))))
+          .child(this.action(t, `todo-why-${i}-none`, "No reason", cx => this.dismiss(s, cx))))));
   }
 
   suggestedSection(t) {
